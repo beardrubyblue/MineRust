@@ -1,12 +1,79 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod app;
+mod auth;
+mod catalog;
+mod download;
+mod game;
+mod settings;
+
+use anyhow::{Context, Result};
 use minerust_protocol::{PROTOCOL_VERSION, status};
 use std::{env, io, net::SocketAddr, process::ExitCode, time::Duration};
 use tokio::{net::TcpStream, time::timeout};
 
-#[tokio::main(flavor = "current_thread")]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
+    if env::args_os().len() == 1 {
+        return match app::run() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("MineRust — {error:#}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+        // The release GUI has no console. Reuse the invoking terminal for CLI commands.
+        // SAFETY: the documented parent constant is valid and there are no pointers.
+        unsafe {
+            AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("Tokio");
+    runtime.block_on(cli())
+}
+
+async fn preview(id: &str) -> Result<()> {
+    let root = settings::data_root()?;
+    let prefs = settings::Settings::load(&root)?;
+    let http = download::client()?;
+    let releases = catalog::releases(&http).await?;
+    let release = releases
+        .iter()
+        .find(|r| r.id == id)
+        .context("В каталоге нет подходящего выпуска")?;
+    let plan = catalog::prepare(&http, &root, release, &prefs.java_path).await?;
+    println!(
+        "{} официальных выпусков · Minecraft {} · Java {} · {} файлов (Java — {}) · {:.1} МиБ",
+        releases.len(),
+        release,
+        plan.version.java_version.major_version,
+        plan.files.len(),
+        plan.runtime_count,
+        plan.size() as f64 / 1048576.0
+    );
+    Ok(())
+}
+
+async fn cli() -> ExitCode {
     let mut args = env::args().skip(1);
-    if args.next().as_deref() != Some("status") || args.len() > 1 {
-        eprintln!("Команда для проверки связи — minerust-launcher status [IP:порт]");
+    let command = args.next();
+    if command.as_deref() == Some("plan") && args.len() <= 1 {
+        return match preview(&args.next().unwrap_or_else(|| "1.21.1".into())).await {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("{error:#}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if command.as_deref() != Some("status") || args.len() > 1 {
+        eprintln!("minerust-launcher status [IP:порт] | plan [версия]");
         return ExitCode::from(2);
     }
     let address = args.next().unwrap_or_else(|| "127.0.0.1:25565".into());

@@ -1,0 +1,434 @@
+#[cfg(test)]
+mod tests;
+mod view;
+use crate::{
+    auth::{self, Account},
+    catalog::{self, Plan, Release},
+    download::{self, Progress},
+    game,
+    settings::{self, Settings},
+};
+use anyhow::{Context, Result};
+use iced::{Size, Subscription, Task, Theme, window};
+use std::path::PathBuf;
+use std::sync::{Arc, atomic::Ordering};
+use std::time::Duration;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Page {
+    Home,
+    Settings,
+    Account,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Job {
+    Login,
+    Restore,
+    Download,
+    Java,
+    Game,
+}
+
+type Response<T> = std::result::Result<T, String>;
+fn report<T>(result: Result<T>) -> Response<T> {
+    result.map_err(|e| format!("{e:#}"))
+}
+
+#[derive(Clone, Debug)]
+enum Message {
+    Reload,
+    Catalog(Response<Vec<Release>>),
+    Select(Release),
+    Prepared(u64, Response<Arc<Plan>>),
+    Go(Page),
+    EditId(String),
+    EditJava(String),
+    Memory(u32),
+    Save(bool),
+    Folder,
+    Link(&'static str),
+    Login,
+    SignedIn(u64, bool, Response<Option<Arc<Account>>>),
+    Logout,
+    Play,
+    InstallJava,
+    Progress,
+    Cancel,
+    Installed(u64, Response<()>),
+    Exited(Response<()>),
+}
+
+struct App {
+    root: PathBuf,
+    http: reqwest::Client,
+    prefs: Settings,
+    draft: Settings,
+    account: Option<Arc<Account>>,
+    releases: Vec<Release>,
+    plan: Option<Arc<Plan>>,
+    plan_id: u64,
+    loading: bool,
+    page: Page,
+    job: Option<Job>,
+    job_id: u64,
+    abort: Option<iced::task::Handle>,
+    progress: Progress,
+    notice: Option<String>,
+    error: Option<String>,
+    landscape: iced::widget::image::Handle,
+}
+
+pub fn run() -> Result<()> {
+    let root = settings::data_root()?;
+    let http = download::client()?;
+    let new = move || {
+        let mut app = App::new(root.clone(), http.clone());
+        let mut tasks = vec![app.load()];
+        if !app.prefs.client_id.is_empty() {
+            tasks.push(app.sign_in(false, false));
+        }
+        (app, Task::batch(tasks))
+    };
+    iced::application(new, App::update, App::view)
+        .title("MineRust")
+        .window(window::Settings {
+            size: Size::new(1040., 654.),
+            min_size: Some(Size::new(840., 540.)),
+            position: window::Position::Centered,
+            icon: view::window_icon(),
+            ..Default::default()
+        })
+        .theme(|_: &App| Theme::Dark)
+        .style(|_, _| iced::theme::Style {
+            background_color: view::BG,
+            text_color: view::FG,
+        })
+        .default_font(view::FONT)
+        .subscription(App::subscription)
+        .run()
+        .map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+impl App {
+    fn new(root: PathBuf, http: reqwest::Client) -> Self {
+        let (prefs, error) = match Settings::load(&root) {
+            Ok(settings) => (settings, None),
+            Err(e) => (Settings::default(), Some(format!("Ошибка настроек — {e}"))),
+        };
+        Self {
+            root,
+            http,
+            prefs: prefs.clone(),
+            draft: prefs,
+            account: None,
+            releases: vec![],
+            plan: None,
+            plan_id: 0,
+            loading: true,
+            page: Page::Home,
+            job: None,
+            job_id: 0,
+            abort: None,
+            progress: Progress::default(),
+            notice: None,
+            error,
+            landscape: iced::widget::image::Handle::from_bytes(
+                include_bytes!("../assets/valley.png").as_slice(),
+            ),
+        }
+    }
+
+    fn subscription(&self) -> Subscription<Message> {
+        if matches!(self.job, Some(Job::Download | Job::Java)) {
+            iced::time::every(Duration::from_millis(150)).map(|_| Message::Progress)
+        } else {
+            Subscription::none()
+        }
+    }
+
+    fn load(&mut self) -> Task<Message> {
+        self.loading = true;
+        self.plan = None;
+        self.plan_id += 1;
+        let http = self.http.clone();
+        Task::perform(
+            async move { report(catalog::releases(&http).await) },
+            Message::Catalog,
+        )
+    }
+    fn selected(&self) -> Option<&Release> {
+        self.releases.iter().find(|r| r.id == self.prefs.version)
+    }
+    fn prepare(&mut self) -> Task<Message> {
+        let Some(release) = self.selected().cloned() else {
+            return Task::none();
+        };
+        self.plan = None;
+        self.loading = true;
+        self.plan_id += 1;
+        let id = self.plan_id;
+        let (http, root, java) = (
+            self.http.clone(),
+            self.root.clone(),
+            self.prefs.java_path.clone(),
+        );
+        Task::perform(
+            async move {
+                report(
+                    catalog::prepare(&http, &root, &release, &java)
+                        .await
+                        .map(Arc::new),
+                )
+            },
+            move |result| Message::Prepared(id, result),
+        )
+    }
+
+    fn job(&mut self, job: Job, task: Task<Message>) -> Task<Message> {
+        let (task, handle) = task.abortable();
+        self.abort = Some(handle);
+        self.job = Some(job);
+        self.job_id += 1;
+        self.error = None;
+        self.notice = None;
+        task
+    }
+
+    fn sign_in(&mut self, interactive: bool, play: bool) -> Task<Message> {
+        if self.prefs.client_id.is_empty() {
+            self.draft = self.prefs.clone();
+            self.page = Page::Account;
+            return Task::none();
+        }
+        let http = self.http.clone();
+        let client_id = self.prefs.client_id.clone();
+        let id = self.job_id + 1;
+        self.job(
+            if interactive {
+                Job::Login
+            } else {
+                Job::Restore
+            },
+            Task::perform(
+                async move {
+                    report(
+                        auth::login(&http, &client_id, interactive)
+                            .await
+                            .map(|a| a.map(Arc::new)),
+                    )
+                },
+                move |r| Message::SignedIn(id, play, r),
+            ),
+        )
+    }
+
+    fn install(&mut self, java_only: bool) -> Task<Message> {
+        let Some(plan) = self.plan.clone() else {
+            return Task::none();
+        };
+        if !java_only {
+            match &self.account {
+                None => return self.sign_in(true, true),
+                Some(account) if account.needs_refresh() => return self.sign_in(false, true),
+                _ => {}
+            }
+        }
+        self.progress = Progress::default();
+        let (http, root, done) = (self.http.clone(), self.root.clone(), self.progress.clone());
+        let id = self.job_id + 1;
+        self.job(
+            if java_only { Job::Java } else { Job::Download },
+            Task::perform(
+                async move {
+                    let files = if java_only {
+                        &plan.files[..plan.runtime_count]
+                    } else {
+                        &plan.files
+                    };
+                    report(
+                        async {
+                            download::install(&http, &root, files, done).await?;
+                            if java_only {
+                                game::check_java(&plan).await?;
+                            }
+                            Ok(())
+                        }
+                        .await,
+                    )
+                },
+                move |result| Message::Installed(id, result),
+            ),
+        )
+    }
+
+    fn start(&mut self) -> Result<Task<Message>> {
+        let plan = self.plan.clone().context("Выберите версию")?;
+        let account = self.account.clone().context("Войдите в Microsoft")?;
+        let prefs = self.prefs.clone();
+        self.job = Some(Job::Game);
+        Ok(Task::perform(
+            async move {
+                report(async {
+                let mut child=game::start(&plan,&prefs,&account).await?;
+                let exit=child.wait().await?;
+                anyhow::ensure!(exit.success(),"Игра завершилась с ошибкой. Проверьте logs/latest.log в каталоге версии");
+                Ok(())
+            }.await)
+            },
+            Message::Exited,
+        ))
+    }
+
+    fn update(&mut self, message: Message) -> Task<Message> {
+        match self.handle(message) {
+            Ok(task) => task,
+            Err(e) => {
+                self.error = Some(format!("{e:#}"));
+                Task::none()
+            }
+        }
+    }
+
+    fn handle(&mut self, message: Message) -> Result<Task<Message>> {
+        if self.job.is_some()
+            && !matches!(
+                &message,
+                Message::Cancel
+                    | Message::Progress
+                    | Message::SignedIn(..)
+                    | Message::Installed(..)
+                    | Message::Exited(..)
+                    | Message::Catalog(..)
+                    | Message::Prepared(..)
+                    | Message::Folder
+            )
+        {
+            return Ok(Task::none());
+        }
+        match message {
+            Message::Reload => {
+                self.error = None;
+                self.notice = None;
+                return Ok(self.load());
+            }
+            Message::Catalog(result) => {
+                self.loading = false;
+                self.releases = result.map_err(anyhow::Error::msg)?;
+                if self.selected().is_none() {
+                    self.prefs.version = self.releases[0].id.clone();
+                    self.draft.version = self.prefs.version.clone();
+                }
+                return Ok(self.prepare());
+            }
+            Message::Select(r) => {
+                self.error = None;
+                self.notice = None;
+                let mut prefs = self.prefs.clone();
+                prefs.version = r.id;
+                prefs.save(&self.root)?;
+                self.prefs = prefs;
+                return Ok(self.prepare());
+            }
+            Message::Prepared(id, result) if id == self.plan_id => {
+                self.loading = false;
+                self.plan = Some(result.map_err(anyhow::Error::msg)?);
+            }
+            Message::Go(page) => {
+                self.draft = self.prefs.clone();
+                self.page = page;
+                self.error = None;
+                self.notice = None;
+            }
+            Message::EditId(id) => self.draft.client_id = id,
+            Message::EditJava(path) => self.draft.java_path = path,
+            Message::Memory(n) => self.draft.memory_gb = n,
+            Message::Save(login) => {
+                self.draft.validate()?;
+                if self.draft.java_path != self.prefs.java_path && !self.draft.java_path.is_empty()
+                {
+                    anyhow::ensure!(
+                        std::path::Path::new(&self.draft.java_path).is_file(),
+                        "Файл java.exe не найден"
+                    );
+                }
+                if login {
+                    anyhow::ensure!(
+                        !self.draft.client_id.is_empty(),
+                        "Введите публичный Client ID"
+                    )
+                }
+                let changed = self.prefs.client_id != self.draft.client_id;
+                let java = self.prefs.java_path != self.draft.java_path;
+                self.draft.save(&self.root)?;
+                if changed {
+                    self.account = None;
+                    auth::logout(&self.prefs.client_id)?;
+                }
+                self.prefs = self.draft.clone();
+                self.page = Page::Home;
+                self.error = None;
+                self.notice = Some("Настройки сохранены".into());
+                let mut tasks = Vec::new();
+                if java {
+                    tasks.push(self.prepare());
+                }
+                if login {
+                    tasks.push(self.sign_in(true, false));
+                }
+                return Ok(Task::batch(tasks));
+            }
+            Message::Folder => {
+                std::fs::create_dir_all(&self.root)?;
+                open::that_detached(&self.root)?;
+            }
+            Message::Link(url) => open::that_detached(url)?,
+            Message::Login => return Ok(self.sign_in(true, false)),
+            Message::Logout => {
+                auth::logout(&self.prefs.client_id)?;
+                self.account = None;
+                self.error = None;
+                self.notice = Some("Выполнен выход из аккаунта".into());
+                self.page = Page::Home;
+            }
+            Message::SignedIn(id, play, result) if id == self.job_id => {
+                self.abort = None;
+                self.job = None;
+                self.account = None;
+                self.account = result.map_err(anyhow::Error::msg)?;
+                if play {
+                    if self.account.is_some() {
+                        return Ok(self.install(false));
+                    }
+                    return Ok(self.sign_in(true, true));
+                }
+            }
+            Message::Play => return Ok(self.install(false)),
+            Message::InstallJava => return Ok(self.install(true)),
+            Message::Cancel => {
+                if let Some(abort) = self.abort.take() {
+                    abort.abort();
+                    self.job_id += 1;
+                    self.job = None;
+                    self.notice = Some("Операция отменена".into());
+                }
+            }
+            Message::Installed(id, result) if id == self.job_id => {
+                self.abort = None;
+                let job = self.job.take();
+                result.map_err(anyhow::Error::msg)?;
+                if job == Some(Job::Java) {
+                    self.notice = Some("Java проверена и готова к запуску".into());
+                } else {
+                    return self.start();
+                }
+            }
+            Message::Exited(result) => {
+                self.job = None;
+                result.map_err(anyhow::Error::msg)?;
+                self.notice = Some("Игра закрыта".into());
+            }
+            _ => {}
+        }
+        Ok(Task::none())
+    }
+}
