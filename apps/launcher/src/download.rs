@@ -140,6 +140,7 @@ pub fn format_size(bytes: u64) -> String {
         n if n >= KIB => format!("{:.1} КиБ", n as f64 / KIB as f64),
         n => format!("{n} Б"),
     }
+    .replace('.', ",")
 }
 
 impl Estimate {

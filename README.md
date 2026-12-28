@@ -18,7 +18,11 @@ cd MineRust
 cargo run --locked --release -p minerust-launcher
 ```
 
-The interface is currently in Russian. Select a release from **Версия игры** (Game version). Open the gear menu to adjust memory, choose an existing `java.exe`, or select **Установить Java** (Install Java). Leave the Java path blank for automatic selection. After the first build, you can start `target\release\minerust-launcher.exe` directly.
+After the first build, you can start `target\release\minerust-launcher.exe` directly. The interface is currently in Russian.
+
+On the **Игра** (Play) tab, open **Версия игры** (Game version) and type a release number. The current release appears first until you start typing. Use the arrow keys to navigate, Enter to select, or Esc to close the list. The launcher remembers your selection.
+
+In **Настройки** (Settings), use the slider or the − and + buttons to set the memory limit. Leave the Java path blank for automatic selection, or enter the path to your own `java.exe`. Select **Сохранить** (Save) to apply changes. You can also install the required runtime ahead of time with **Установить Java** (Install Java).
 
 Select **Проверить файлы** (Check files) on the home screen to see how many files are already valid, how much data is missing, and how much space is available. You can also run the check from the repository root.
 
@@ -92,6 +96,8 @@ cargo build --locked --workspace
 ```
 
 The [authentication tests](apps/launcher/src/auth/tests.rs) and [download tests](apps/launcher/src/download/tests.rs) use synthetic responses on loopback. To run the additional checks on Windows, use `cargo test --locked -p minerust-launcher -- --ignored`. They read live manifests, test the interface without opening a window, switch releases in a temporary directory, download and repair a temporary Java runtime, and use a disposable Credential Manager entry.
+
+To regenerate the interface previews in `target/launcher-preview`, run `cargo test --locked -p minerust-launcher render_previews -- --ignored`. The renderer uses a temporary profile with no account details.
 
 Project notes in Russian · [MVP roadmap](docs/mvp.md) · [Architecture](docs/architecture.md) · [Account setup](docs/microsoft.md) · [Release checklist](docs/acceptance.md)
 

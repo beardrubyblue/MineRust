@@ -1,5 +1,6 @@
 #[cfg(test)]
 mod tests;
+mod versions;
 mod view;
 use crate::{
     auth::{self, Account},
@@ -13,6 +14,7 @@ use iced::{Size, Subscription, Task, Theme, window};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
+use versions::Picker;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Page {
@@ -40,6 +42,11 @@ fn report<T>(result: Result<T>) -> Response<T> {
 enum Message {
     Reload,
     Catalog(Response<Vec<Release>>),
+    ToggleVersions,
+    FilterVersions(String),
+    MoveVersion(isize),
+    ConfirmVersion,
+    DismissVersions,
     Select(Release),
     Prepared(u64, Response<Arc<Plan>>),
     Go(Page),
@@ -69,6 +76,7 @@ struct App {
     draft: Settings,
     account: Option<Arc<Account>>,
     releases: Vec<Release>,
+    picker: Option<Picker>,
     plan: Option<Arc<Plan>>,
     plan_id: u64,
     loading: bool,
@@ -126,6 +134,7 @@ impl App {
             draft: prefs,
             account: None,
             releases: vec![],
+            picker: None,
             plan: None,
             plan_id: 0,
             loading: true,
@@ -143,7 +152,9 @@ impl App {
     }
 
     fn subscription(&self) -> Subscription<Message> {
-        if matches!(self.job, Some(Job::Inspect | Job::Download | Job::Java)) {
+        if self.picker.is_some() {
+            versions::keys()
+        } else if matches!(self.job, Some(Job::Inspect | Job::Download | Job::Java)) {
             iced::time::every(Duration::from_millis(150)).map(|_| Message::Progress)
         } else {
             Subscription::none()
@@ -151,6 +162,8 @@ impl App {
     }
 
     fn load(&mut self) -> Task<Message> {
+        self.picker = None;
+        self.releases.clear();
         self.loading = true;
         self.plan = None;
         self.plan_id += 1;
@@ -189,6 +202,7 @@ impl App {
     }
 
     fn job(&mut self, job: Job, task: Task<Message>) -> Task<Message> {
+        self.picker = None;
         let (task, handle) = task.abortable();
         self.abort = Some(handle);
         self.job = Some(job);
@@ -338,13 +352,48 @@ impl App {
             Message::Catalog(result) => {
                 self.loading = false;
                 self.releases = result.map_err(anyhow::Error::msg)?;
+                anyhow::ensure!(!self.releases.is_empty(), "Нет поддерживаемых выпусков");
                 if self.selected().is_none() {
                     self.prefs.version = self.releases[0].id.clone();
                     self.draft.version = self.prefs.version.clone();
                 }
                 return Ok(self.prepare());
             }
+            Message::ToggleVersions => {
+                if self.picker.is_some() {
+                    self.picker = None;
+                } else if self.page == Page::Home && !self.releases.is_empty() {
+                    self.picker = Some(Picker::default());
+                    return Ok(iced::widget::operation::focus(versions::SEARCH));
+                }
+            }
+            Message::DismissVersions => self.picker = None,
+            Message::FilterVersions(query) => {
+                if let Some(picker) = &mut self.picker {
+                    return Ok(picker.filter(query));
+                }
+            }
+            Message::MoveVersion(step) => {
+                if let Some(picker) = &mut self.picker {
+                    return Ok(picker.move_by(step, &self.releases));
+                }
+            }
+            Message::ConfirmVersion => {
+                if let Some(picker) = &self.picker
+                    && let Some(release) = picker
+                        .matches(&self.releases, &self.prefs.version)
+                        .get(picker.cursor)
+                {
+                    return self.handle(Message::Select((*release).clone()));
+                }
+            }
             Message::Select(r) => {
+                self.picker = None;
+                if !self.releases.contains(&r)
+                    || (self.plan.is_some() && self.prefs.version == r.id)
+                {
+                    return Ok(Task::none());
+                }
                 self.error = None;
                 self.notice = None;
                 let mut prefs = self.prefs.clone();
@@ -358,6 +407,7 @@ impl App {
                 self.plan = Some(result.map_err(anyhow::Error::msg)?);
             }
             Message::Go(page) => {
+                self.picker = None;
                 self.draft = self.prefs.clone();
                 self.page = page;
                 self.error = None;
@@ -402,11 +452,15 @@ impl App {
                 return Ok(Task::batch(tasks));
             }
             Message::Folder => {
+                self.picker = None;
                 std::fs::create_dir_all(&self.root)?;
                 open::that_detached(&self.root)?;
             }
             Message::Link(url) => open::that_detached(url)?,
-            Message::Login => return Ok(self.sign_in(true, false)),
+            Message::Login => {
+                self.picker = None;
+                return Ok(self.sign_in(true, false));
+            }
             Message::Logout => {
                 auth::logout(&self.prefs.client_id)?;
                 self.account = None;

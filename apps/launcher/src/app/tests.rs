@@ -1,4 +1,5 @@
 use super::*;
+mod previews;
 use futures_util::StreamExt;
 use iced_runtime::core::{Event, Rectangle, clipboard, mouse, widget};
 use iced_runtime::{Action, UserInterface, task, user_interface};
@@ -133,6 +134,97 @@ fn click_label(app: &App, size: Size, label: &str) -> Vec<Message> {
         &mut messages,
     );
     messages
+}
+
+fn example_releases() -> Vec<Release> {
+    ["1.21.11", "1.21.1", "1.21", "1.20.1"]
+        .into_iter()
+        .map(|id| {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "type": "release", "releaseTime": "2024-08-08T12:00:00Z",
+                "url": "https://piston-meta.mojang.com/example", "sha1": "a".repeat(40)
+            }))
+            .unwrap()
+        })
+        .collect()
+}
+
+#[test]
+fn keyboard_version_search_respects_exact_matches_and_empty_results() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = App::new(dir.path().into(), download::client().unwrap());
+    app.releases = example_releases();
+    let _ = app.update(Message::ToggleVersions);
+    let picker = app.picker.as_ref().unwrap();
+    assert_eq!(
+        picker.matches(&app.releases, &app.prefs.version)[0].id,
+        "1.21.1"
+    );
+    let _ = app.update(Message::FilterVersions("1.21".into()));
+    let _ = app.update(Message::MoveVersion(-1));
+    assert_eq!(app.picker.as_ref().unwrap().cursor, 0);
+    let _ = app.update(Message::MoveVersion(1));
+    assert_eq!(app.picker.as_ref().unwrap().cursor, 1);
+    let _ = app.update(Message::FilterVersions("9.99".into()));
+    let _ = app.update(Message::MoveVersion(1));
+    let _ = app.update(Message::ConfirmVersion);
+    assert_eq!(app.picker.as_ref().unwrap().cursor, 0);
+    assert_eq!(app.prefs.version, "1.21.1");
+    assert!(!dir.path().join("settings.toml").exists());
+    let _ = app.update(Message::FilterVersions(" 1.21 ".into()));
+    let _ = app.update(Message::ConfirmVersion);
+    assert!(app.picker.is_none());
+    assert_eq!(app.prefs.version, "1.21");
+    assert_eq!(Settings::load(dir.path()).unwrap().version, "1.21");
+}
+
+#[test]
+fn picker_captures_outside_clicks_and_selects_only_list_entries() {
+    let size = Size::new(840., 540.);
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = App::new(dir.path().into(), download::client().unwrap());
+    app.releases = example_releases();
+    let [open] = click_label(&app, size, "Версия игры").try_into().unwrap();
+    let _ = app.update(open);
+    assert!(app.picker.is_some());
+    let [dismiss] = click_label(&app, size, "Играть").try_into().unwrap();
+    assert!(matches!(dismiss, Message::DismissVersions));
+    let _ = app.update(dismiss);
+    assert!(app.picker.is_none());
+    assert!(!dir.path().join("settings.toml").exists());
+    let _ = app.update(Message::ToggleVersions);
+    let _ = app.update(Message::FilterVersions("1.20".into()));
+    let [choose] = click_label(&app, size, "1.20.1").try_into().unwrap();
+    assert!(matches!(choose, Message::Select(_)));
+    let _ = app.update(choose);
+    assert!(app.picker.is_none());
+    assert_eq!(Settings::load(dir.path()).unwrap().version, "1.20.1");
+}
+
+#[test]
+fn settings_cancel_discards_changes_and_save_persists_memory() {
+    let size = Size::new(840., 540.);
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = App::new(dir.path().into(), download::client().unwrap());
+    let click = |app: &mut App, label| {
+        let [message] = click_label(app, size, label).try_into().unwrap();
+        let _ = app.update(message);
+    };
+    click(&mut app, "Настройки");
+    assert_eq!(app.page, Page::Settings);
+    let _ = app.update(Message::Memory(7));
+    let _ = app.update(Message::EditJava("example".into()));
+    click(&mut app, "Выбирать автоматически");
+    assert!(app.draft.java_path.is_empty());
+    click(&mut app, "Отмена");
+    assert_eq!(app.page, Page::Home);
+    assert_eq!(app.prefs.memory_gb, 4);
+    assert!(!dir.path().join("settings.toml").exists());
+    click(&mut app, "Память");
+    let _ = app.update(Message::Memory(6));
+    click(&mut app, "Сохранить");
+    assert_eq!(app.page, Page::Home);
+    assert_eq!(Settings::load(dir.path()).unwrap().memory_gb, 6);
 }
 
 async fn run_task(app: &mut App, mut task: Task<Message>) {

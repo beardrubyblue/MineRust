@@ -49,13 +49,13 @@ async fn preview(id: &str) -> Result<()> {
         .context("В каталоге нет подходящего выпуска")?;
     let plan = catalog::prepare(&http, &root, release, &prefs.java_path).await?;
     println!(
-        "{} официальных выпусков · Minecraft {} · Java {} · {} файлов (Java — {}) · {:.1} МиБ",
+        "{} официальных выпусков · Minecraft {} · Java {} · {} файлов (Java — {}) · {}",
         releases.len(),
         release,
         plan.version.java_version.major_version,
         plan.files.len(),
         plan.runtime_count,
-        plan.size() as f64 / 1048576.0
+        download::format_size(plan.size())
     );
     let estimate = download::inspect(&root, &plan.files, Default::default()).await?;
     println!(
