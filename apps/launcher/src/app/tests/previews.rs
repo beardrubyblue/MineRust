@@ -67,4 +67,31 @@ async fn render_previews() {
     snapshot(&app, "account");
     let _ = app.update(Message::Go(Page::Registration));
     snapshot(&app, "registration");
+    let scan = app.update(Message::Go(Page::Library));
+    run_task(&mut app, scan).await;
+    snapshot(&app, "library-empty");
+    // The following screenshots use temporary file-size fixtures, never a playable installation.
+    use crate::installations::tests::fixture;
+    fixture(dir.path(), "1.21.1", 26 * 1024 * 1024);
+    fixture(dir.path(), "1.20.1", 22 * 1024 * 1024);
+    let damaged = fixture(dir.path(), "1.19.4", 21 * 1024 * 1024);
+    std::fs::File::options()
+        .write(true)
+        .open(damaged.join("client.jar"))
+        .unwrap()
+        .set_len(11 * 1024 * 1024)
+        .unwrap();
+    let scan = app.scan_library();
+    run_task(&mut app, scan).await;
+    snapshot(&app, "library-demo");
+    render(&app, &destination, "library-small", 840, 540);
+    let _ = app.update(Message::ToggleVersions);
+    render(&app, &destination, "library-picker", 840, 540);
+    let _ = app.update(Message::DismissVersions);
+    let _ = app.update(Message::Library(library::Action::AskRemove(
+        "1.21.1".into(),
+    )));
+    render(&app, &destination, "library-confirm", 840, 540);
+    let _ = app.update(Message::Go(Page::Home));
+    render(&app, &destination, "home-installed", 840, 540);
 }

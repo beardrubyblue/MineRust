@@ -1,3 +1,4 @@
+mod library;
 #[cfg(test)]
 mod tests;
 mod versions;
@@ -7,10 +8,12 @@ use crate::{
     catalog::{self, Plan, Release},
     download::{self, Progress},
     game,
+    installations::Lease,
     settings::{self, Settings},
 };
 use anyhow::{Context, Result};
 use iced::{Size, Subscription, Task, Theme, window};
+use library::Library;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,17 +22,24 @@ use versions::Picker;
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Page {
     Home,
+    Library,
     Settings,
     Account,
     Registration,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Target {
+    Java,
+    Install,
+    Play,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Job {
     Login,
     Restore,
     Inspect,
-    Download,
-    Java,
+    Download(Target),
+    Removing,
     Game,
 }
 
@@ -40,6 +50,7 @@ fn report<T>(result: Result<T>) -> Response<T> {
 
 #[derive(Clone, Debug)]
 enum Message {
+    Library(library::Action),
     Reload,
     Catalog(Response<Vec<Release>>),
     ToggleVersions,
@@ -57,15 +68,16 @@ enum Message {
     Folder,
     Link(&'static str),
     Login,
-    SignedIn(u64, bool, Response<Option<Arc<Account>>>),
+    SignedIn(u64, Option<Target>, Response<Option<Arc<Account>>>),
     Logout,
     Play,
     Inspect,
+    InstallVersion,
     Inspected(u64, Response<download::Estimate>),
     InstallJava,
     Progress,
     Cancel,
-    Installed(u64, Response<()>),
+    Installed(u64, Response<Option<Arc<Lease>>>),
     Exited(Response<()>),
 }
 
@@ -76,6 +88,7 @@ struct App {
     draft: Settings,
     account: Option<Arc<Account>>,
     releases: Vec<Release>,
+    library: Library,
     picker: Option<Picker>,
     plan: Option<Arc<Plan>>,
     plan_id: u64,
@@ -95,9 +108,9 @@ pub fn run() -> Result<()> {
     let http = download::client()?;
     let new = move || {
         let mut app = App::new(root.clone(), http.clone());
-        let mut tasks = vec![app.load()];
+        let mut tasks = vec![app.load(), app.scan_library()];
         if !app.prefs.client_id.is_empty() {
-            tasks.push(app.sign_in(false, false));
+            tasks.push(app.sign_in(false, None));
         }
         (app, Task::batch(tasks))
     };
@@ -134,6 +147,7 @@ impl App {
             draft: prefs,
             account: None,
             releases: vec![],
+            library: Library::default(),
             picker: None,
             plan: None,
             plan_id: 0,
@@ -154,7 +168,7 @@ impl App {
     fn subscription(&self) -> Subscription<Message> {
         if self.picker.is_some() {
             versions::keys()
-        } else if matches!(self.job, Some(Job::Inspect | Job::Download | Job::Java)) {
+        } else if matches!(self.job, Some(Job::Inspect | Job::Download(_))) {
             iced::time::every(Duration::from_millis(150)).map(|_| Message::Progress)
         } else {
             Subscription::none()
@@ -163,6 +177,7 @@ impl App {
 
     fn load(&mut self) -> Task<Message> {
         self.picker = None;
+        self.library.checks.clear();
         self.releases.clear();
         self.loading = true;
         self.plan = None;
@@ -212,7 +227,7 @@ impl App {
         task
     }
 
-    fn sign_in(&mut self, interactive: bool, play: bool) -> Task<Message> {
+    fn sign_in(&mut self, interactive: bool, after: Option<Target>) -> Task<Message> {
         if self.prefs.client_id.is_empty() {
             self.draft = self.prefs.clone();
             self.page = Page::Account;
@@ -237,58 +252,96 @@ impl App {
                             .map(|a| a.map(Arc::new)),
                     )
                 },
-                move |r| Message::SignedIn(id, play, r),
+                move |r| Message::SignedIn(id, after, r),
             ),
         )
     }
 
-    fn inspect(&mut self) -> Task<Message> {
-        let Some(plan) = self.plan.clone() else {
-            return Task::none();
-        };
+    fn inspect(&mut self, version: &str) -> Result<Task<Message>> {
+        let plan = self.plan.clone().filter(|p| p.version.id == version);
+        let release = self.releases.iter().find(|r| r.id == version).cloned();
+        if plan.is_none() && release.is_none() {
+            anyhow::bail!("Для проверки файлов обновите каталог Mojang");
+        }
         let root = self.root.clone();
+        let http = self.http.clone();
+        let java = self.prefs.java_path.clone();
+        self.library.checking = Some(version.to_owned());
         self.progress = Progress::default();
         let progress = self.progress.clone();
         let id = self.job_id + 1;
-        self.job(
+        Ok(self.job(
             Job::Inspect,
             Task::perform(
-                async move { report(download::inspect(&root, &plan.files, progress).await) },
+                async move {
+                    report(
+                        async {
+                            let plan = match plan {
+                                Some(plan) => plan,
+                                None => {
+                                    let release =
+                                        release.context("Выпуск отсутствует в каталоге Mojang")?;
+                                    Arc::new(catalog::prepare(&http, &root, &release, &java).await?)
+                                }
+                            };
+                            download::inspect(&root, &plan.files, progress).await
+                        }
+                        .await,
+                    )
+                },
                 move |result| Message::Inspected(id, result),
             ),
-        )
+        ))
     }
 
-    fn install(&mut self, java_only: bool) -> Task<Message> {
+    fn install(&mut self, target: Target) -> Task<Message> {
         let Some(plan) = self.plan.clone() else {
             return Task::none();
         };
-        if !java_only {
+        if target != Target::Java {
             match &self.account {
-                None => return self.sign_in(true, true),
-                Some(account) if account.needs_refresh() => return self.sign_in(false, true),
+                None => return self.sign_in(true, Some(target)),
+                Some(account) if account.needs_refresh() => {
+                    return self.sign_in(false, Some(target));
+                }
                 _ => {}
             }
         }
         self.progress = Progress::default();
-        let (http, root, done) = (self.http.clone(), self.root.clone(), self.progress.clone());
+        let (http, root, progress) = (self.http.clone(), self.root.clone(), self.progress.clone());
         let id = self.job_id + 1;
         self.job(
-            if java_only { Job::Java } else { Job::Download },
+            Job::Download(target),
             Task::perform(
                 async move {
-                    let files = if java_only {
-                        &plan.files[..plan.runtime_count]
-                    } else {
-                        &plan.files
-                    };
                     report(
                         async {
-                            download::install(&http, &root, files, done).await?;
-                            if java_only {
+                            if target == Target::Java {
+                                download::install(
+                                    &http,
+                                    &root,
+                                    &plan.files[..plan.runtime_count],
+                                    progress,
+                                )
+                                .await?;
+                                game::check_java(&plan).await?;
+                                return Ok(None);
+                            }
+                            let dir = root.clone();
+                            let version = plan.version.id.clone();
+                            let lease =
+                                tokio::task::spawn_blocking(move || Lease::install(&dir, &version))
+                                    .await??;
+                            download::install(&http, &root, &plan.files, progress).await?;
+                            if target == Target::Install {
                                 game::check_java(&plan).await?;
                             }
-                            Ok(())
+                            let lease = tokio::task::spawn_blocking(move || {
+                                lease.complete(&plan)?;
+                                Ok::<_, anyhow::Error>(lease)
+                            })
+                            .await??;
+                            Ok(Some(Arc::new(lease)))
                         }
                         .await,
                     )
@@ -298,19 +351,20 @@ impl App {
         )
     }
 
-    fn start(&mut self) -> Result<Task<Message>> {
+    fn start(&mut self, lease: Arc<Lease>) -> Result<Task<Message>> {
         let plan = self.plan.clone().context("Выберите версию")?;
         let account = self.account.clone().context("Войдите в Microsoft")?;
         let prefs = self.prefs.clone();
         self.job = Some(Job::Game);
         Ok(Task::perform(
             async move {
+                let _lease = lease;
                 report(async {
-                let mut child=game::start(&plan,&prefs,&account).await?;
-                let exit=child.wait().await?;
-                anyhow::ensure!(exit.success(),"Игра завершилась с ошибкой. Проверьте logs/latest.log в каталоге версии");
-                Ok(())
-            }.await)
+                    let mut child = game::start(&plan, &prefs, &account).await?;
+                    let exit = child.wait().await?;
+                    anyhow::ensure!(exit.success(), "Игра завершилась с ошибкой. Проверьте logs/latest.log в каталоге версии");
+                    Ok(())
+                }.await)
             },
             Message::Exited,
         ))
@@ -331,6 +385,7 @@ impl App {
             && !matches!(
                 &message,
                 Message::Cancel
+                    | Message::Library(library::Action::Scanned(..) | library::Action::Removed(..))
                     | Message::Progress
                     | Message::SignedIn(..)
                     | Message::Inspected(..)
@@ -344,6 +399,7 @@ impl App {
             return Ok(Task::none());
         }
         match message {
+            Message::Library(action) => return self.handle_library(action),
             Message::Reload => {
                 self.error = None;
                 self.notice = None;
@@ -362,7 +418,10 @@ impl App {
             Message::ToggleVersions => {
                 if self.picker.is_some() {
                     self.picker = None;
-                } else if self.page == Page::Home && !self.releases.is_empty() {
+                } else if matches!(self.page, Page::Home | Page::Library)
+                    && self.library.confirm.is_none()
+                    && !self.releases.is_empty()
+                {
                     self.picker = Some(Picker::default());
                     return Ok(iced::widget::operation::focus(versions::SEARCH));
                 }
@@ -408,10 +467,14 @@ impl App {
             }
             Message::Go(page) => {
                 self.picker = None;
+                self.library.confirm = None;
                 self.draft = self.prefs.clone();
                 self.page = page;
                 self.error = None;
                 self.notice = None;
+                if page == Page::Library {
+                    return Ok(self.scan_library());
+                }
             }
             Message::EditId(id) => self.draft.client_id = id,
             Message::EditJava(path) => self.draft.java_path = path,
@@ -444,10 +507,11 @@ impl App {
                 self.notice = Some("Настройки сохранены".into());
                 let mut tasks = Vec::new();
                 if java {
+                    self.library.checks.clear();
                     tasks.push(self.prepare());
                 }
                 if login {
-                    tasks.push(self.sign_in(true, false));
+                    tasks.push(self.sign_in(true, None));
                 }
                 return Ok(Task::batch(tasks));
             }
@@ -459,7 +523,8 @@ impl App {
             Message::Link(url) => open::that_detached(url)?,
             Message::Login => {
                 self.picker = None;
-                return Ok(self.sign_in(true, false));
+                self.library.confirm = None;
+                return Ok(self.sign_in(true, None));
             }
             Message::Logout => {
                 auth::logout(&self.prefs.client_id)?;
@@ -468,35 +533,44 @@ impl App {
                 self.notice = Some("Выполнен выход из аккаунта".into());
                 self.page = Page::Home;
             }
-            Message::SignedIn(id, play, result) if id == self.job_id => {
+            Message::SignedIn(id, after, result)
+                if id == self.job_id && matches!(self.job, Some(Job::Login | Job::Restore)) =>
+            {
                 self.abort = None;
                 self.job = None;
                 self.account = None;
                 self.account = result.map_err(anyhow::Error::msg)?;
-                if play {
+                if let Some(target) = after {
                     if self.account.is_some() {
-                        return Ok(self.install(false));
+                        return Ok(self.install(target));
                     }
-                    return Ok(self.sign_in(true, true));
+                    return Ok(self.sign_in(true, after));
                 }
             }
-            Message::Play => return Ok(self.install(false)),
-            Message::Inspect => return Ok(self.inspect()),
+            Message::Play => return Ok(self.install(Target::Play)),
+            Message::InstallVersion => return Ok(self.install(Target::Install)),
+            Message::Inspect => return self.inspect(&self.prefs.version.clone()),
             Message::Inspected(id, result)
                 if id == self.job_id && self.job == Some(Job::Inspect) =>
             {
                 self.abort = None;
                 self.job = None;
+                let version = self
+                    .library
+                    .checking
+                    .take()
+                    .unwrap_or_else(|| self.prefs.version.clone());
                 let info = result.map_err(anyhow::Error::msg)?;
+                self.library.checks.insert(version.clone(), info);
                 info.check_space()?;
                 self.notice = Some(if info.missing == 0 {
                     format!(
-                        "Все файлы проверены ({})  ·  Загрузка не нужна",
+                        "{version}  ·  Все файлы проверены ({})  ·  Загрузка не нужна",
                         info.cached
                     )
                 } else {
                     format!(
-                        "В кэше {}/{}  ·  Скачать {}  ·  Свободно {}",
+                        "{version}  ·  В кэше {}/{}  ·  Скачать {}  ·  Свободно {}",
                         info.cached,
                         info.cached + info.missing,
                         download::format_size(info.bytes),
@@ -504,26 +578,41 @@ impl App {
                     )
                 });
             }
-            Message::InstallJava => return Ok(self.install(true)),
+            Message::InstallJava => return Ok(self.install(Target::Java)),
             Message::Cancel => {
                 if let Some(abort) = self.abort.take() {
                     abort.abort();
                     self.job_id += 1;
-                    self.job = None;
+                    let previous = self.job.take();
+                    self.library.checking = None;
                     self.notice = Some("Операция отменена".into());
+                    if matches!(previous, Some(Job::Download(_))) {
+                        self.library.checks.clear();
+                        return Ok(self.scan_library());
+                    }
                 }
             }
             Message::Installed(id, result)
-                if id == self.job_id && matches!(self.job, Some(Job::Download | Job::Java)) =>
+                if id == self.job_id && matches!(self.job, Some(Job::Download(_))) =>
             {
                 self.abort = None;
                 let job = self.job.take();
-                result.map_err(anyhow::Error::msg)?;
-                if job == Some(Job::Java) {
-                    self.notice = Some("Java проверена и готова к запуску".into());
-                } else {
-                    return self.start();
+                // A download can change libraries or the runtime shared by other releases.
+                self.library.checks.clear();
+                match (job, result) {
+                    (_, Err(error)) => self.error = Some(error),
+                    (Some(Job::Download(Target::Java)), Ok(_)) => {
+                        self.notice = Some("Java проверена и готова к запуску".into());
+                    }
+                    (Some(Job::Download(Target::Install)), Ok(Some(_))) => {
+                        self.notice = Some(format!("Minecraft {} установлен", self.prefs.version));
+                    }
+                    (Some(Job::Download(Target::Play)), Ok(Some(lease))) => {
+                        return Ok(Task::batch([self.start(lease)?, self.scan_library()]));
+                    }
+                    _ => self.error = Some("Установка не завершена".into()),
                 }
+                return Ok(self.scan_library());
             }
             Message::Exited(result) => {
                 self.job = None;

@@ -1,5 +1,10 @@
 use super::{Ui, svg, window};
 
+pub(super) const LIBRARY: &str =
+    r#"<path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/>"#;
+pub(super) const DOWNLOAD: &str =
+    r##"<path stroke="#28180c" stroke-width="2.2" d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/>"##;
+pub(super) const TRASH: &str = r#"<path d="M3 6h18M9 6V3h6v3m-10 0 1 14h12l1-14m-9 4v6m4-6v6"/>"#;
 pub(super) const MARK: &str = r##"<path fill="#ffce88" d="M12 0 23 6 12 12 1 6Z"/><path fill="#ff9752" d="M1 7 11.5 13v11L1 18Z"/><path fill="#e46139" d="M12.5 13 23 7v11l-10.5 6Z"/><path fill="#10141e" d="m4 10 5 2.8v5L7 16.7v-2l-1-.55v2L4 15Z"/>"##;
 pub(super) const FOLDER: &str = r#"<path d="M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><path d="M3 10h18"/>"#;
 pub(super) const SETTINGS: &str = r#"<path d="M4 7h3m5 0h8M4 17h8m5 0h3"/><circle cx="9.5" cy="7" r="2.5"/><circle cx="14.5" cy="17" r="2.5"/>"#;

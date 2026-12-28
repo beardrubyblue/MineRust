@@ -55,6 +55,12 @@ impl App {
                 .push(text("·").size(18).color(MUTED))
                 .push(text(date).size(16).color(color!(0xd9e1f3)));
         }
+        if let Some(entry) = self.library.find(&self.prefs.version) {
+            let (state, color) = self.local_status(entry);
+            details = details
+                .push(dot(color))
+                .push(text(state).size(15).font(MED).color(color));
+        }
         let block = column![
             container(edition).padding(padding::left(4)),
             title,
@@ -115,6 +121,14 @@ impl App {
                 } else {
                     space().width(16).into()
                 };
+                let info = if let Some(entry) = self.library.find(&release.id) {
+                    let (status, color) = self.local_status(entry);
+                    text(status).size(13).color(color)
+                } else {
+                    text(release_date(release).unwrap_or_default())
+                        .size(13)
+                        .color(MUTED)
+                };
                 let content = row![
                     mark,
                     text(&release.id)
@@ -122,9 +136,7 @@ impl App {
                         .size(16)
                         .color(if selected { GOLD } else { FG }),
                     space::horizontal(),
-                    text(release_date(release).unwrap_or_default())
-                        .size(13)
-                        .color(MUTED),
+                    info,
                 ]
                 .align_y(Center)
                 .spacing(10);
@@ -165,7 +177,7 @@ impl App {
             .into()
     }
 
-    fn version_button(&self) -> Ui<'_> {
+    pub(super) fn version_button(&self) -> Ui<'_> {
         let caption = column![
             label("Версия игры"),
             text(&self.prefs.version).size(19).font(BOLD)
@@ -266,16 +278,23 @@ impl App {
         let bottom = container(controls)
             .width(Fill)
             .padding(padding::horizontal(EDGE).vertical(21));
-        let base = column![hero, bottom].height(Fill);
+        self.with_picker(column![hero, bottom].height(Fill).into())
+    }
+
+    pub(super) fn with_picker<'a>(&'a self, base: Ui<'a>) -> Ui<'a> {
         if let Some(picker) = &self.picker {
             let dismiss =
                 mouse_area(space().width(Fill).height(Fill)).on_press(Message::DismissVersions);
-            let menu = container(opaque(self.versions(picker)))
-                .align_bottom(Fill)
-                .padding(padding::left(EDGE).bottom(98));
+            let menu = container(opaque(self.versions(picker)));
+            let menu = if self.page == Page::Library {
+                menu.align_top(Fill).padding(padding::left(EDGE).top(108))
+            } else {
+                menu.align_bottom(Fill)
+                    .padding(padding::left(EDGE).bottom(98))
+            };
             stack![base, opaque(dismiss), menu].into()
         } else {
-            base.into()
+            base
         }
     }
 }

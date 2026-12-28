@@ -32,6 +32,22 @@ cargo run --locked -p minerust-launcher -- plan 1.21.1
 
 Both checks read Mojang's manifests over the network and verify the local cache without installing Java or the game. Neither requires sign-in or a running server. The command also reports the required Java version and estimates disk usage based on the file system's allocation unit.
 
+## Manage installed releases
+
+The **Версии** (Versions) tab lists vanilla releases in MineRust's own data directory. It does not import, scan, or change installations managed by Prism or the official launcher. The local list is available even when Mojang's catalog is unreachable.
+
+[Preview the Versions tab](docs/versions.png) with two simulated installations and one damaged client.
+
+| Action | Result |
+| --- | --- |
+| **Установить** (Install) | Installs the selected release and checks Java without starting the game. Installation and repair require the same Microsoft sign-in and ownership checks as Play. |
+| **Выбрать** (Select) | Makes the release active on both the Versions and Play tabs. |
+| **Проверить** (Verify) | Checks the release, its shared files and the managed runtime against Mojang's manifests. If files are missing or damaged, select the release and use **Восстановить** (Repair). |
+| Folder icon | Opens that release's game directory, or its version directory before the first launch. |
+| Trash icon | Asks for confirmation, then removes only the client JAR and installation record. Saves, screenshots, settings, shared libraries, assets and Java stay on disk. |
+
+The local [installation record](apps/launcher/src/installations.rs) tracks completion and the expected client size. An older client file without a record is marked for verification. A full file check runs before each launch. MineRust locks the selected release during installation and while it monitors the game process.
+
 ## Microsoft sign-in and game ownership
 
 The **Войти в Microsoft** (Sign in with Microsoft) and **Играть** (Play) buttons use the same [account flow](apps/launcher/src/auth.rs). Playing requires a personal Microsoft account with a Java Edition entitlement and a Minecraft profile.
@@ -66,6 +82,9 @@ MineRust keeps its data under `%LOCALAPPDATA%\MineRust` and leaves existing laun
 | `settings.toml` | Selected release, memory, Java path, and optional client ID override |
 | `runtime` | Java runtimes managed by MineRust |
 | `cache` | Shared assets, libraries, and logging configuration |
+| `versions\<id>\client.jar` | Official Java Edition client for that release |
+| `versions\<id>\.minerust-install.json` | Release ID, Java version and expected client size |
+| `versions\<id>\.minerust.lock` | Per-release file lock, reusable after the process exits |
 | `versions\<id>\game` | Saves, settings, and logs for that release |
 
 ## Server prototype
@@ -97,7 +116,7 @@ cargo build --locked --workspace
 
 The [authentication tests](apps/launcher/src/auth/tests.rs) and [download tests](apps/launcher/src/download/tests.rs) use synthetic responses on loopback. To run the additional checks on Windows, use `cargo test --locked -p minerust-launcher -- --ignored`. They read live manifests, test the interface without opening a window, switch releases in a temporary directory, download and repair a temporary Java runtime, and use a disposable Credential Manager entry.
 
-To regenerate the interface previews in `target/launcher-preview`, run `cargo test --locked -p minerust-launcher render_previews -- --ignored`. The renderer uses a temporary profile with no account details.
+To regenerate the interface previews in `target/launcher-preview`, run `cargo test --locked -p minerust-launcher render_previews -- --ignored`. The renderer uses a temporary profile with no account details. The populated library previews use simulated installations.
 
 Project notes in Russian · [MVP roadmap](docs/mvp.md) · [Architecture](docs/architecture.md) · [Account setup](docs/microsoft.md) · [Release checklist](docs/acceptance.md)
 

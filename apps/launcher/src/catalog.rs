@@ -20,16 +20,21 @@ pub struct Release {
     pub released: String,
 }
 
+// Only numeric vanilla releases with modern, classpath-based native dependencies.
+pub fn supported_id(id: &str) -> bool {
+    let mut parts = id.split('.');
+    let major = parts.next().and_then(|v| v.parse::<u32>().ok());
+    let minor = parts.next().and_then(|v| v.parse::<u32>().ok());
+    minor.is_some()
+        && id
+            .split('.')
+            .all(|p| p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u32>().is_ok())
+        && (matches!(major, Some(2..)) || (major == Some(1) && matches!(minor, Some(19..))))
+}
+
 impl Release {
     fn supported(&self) -> bool {
-        // Modern releases ship native dependencies on the classpath.
-        let mut parts = self.id.split('.');
-        let major = parts.next().and_then(|v| v.parse::<u32>().ok());
-        let minor = parts.next().and_then(|v| v.parse::<u32>().ok());
-        self.kind == "release"
-            && hash_ok(&self.sha1)
-            && self.id.split('.').all(|v| v.parse::<u32>().is_ok())
-            && (matches!(major, Some(2..)) || (major == Some(1) && matches!(minor, Some(19..))))
+        self.kind == "release" && hash_ok(&self.sha1) && supported_id(&self.id)
     }
 }
 

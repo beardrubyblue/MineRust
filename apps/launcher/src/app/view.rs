@@ -1,8 +1,9 @@
 mod home;
 mod icons;
+mod library;
 mod settings;
 
-use super::{App, Job, Message, Page, versions};
+use super::{App, Job, Message, Page, Target, versions};
 use crate::download::{Stage, format_size};
 use iced::widget::{
     button, column, container, image, mouse_area, opaque, progress_bar, row, scrollable, slider,
@@ -239,15 +240,15 @@ impl App {
         container(
             row![
                 brand,
-                space().width(26),
-                divider(25.),
                 space().width(18),
-                self.tab(Page::Home, "Игра", PAD, 99.),
-                space().width(4),
-                self.tab(Page::Settings, "Настройки", SETTINGS, 143.),
+                divider(25.),
+                space().width(9),
+                self.tab(Page::Home, "Игра", PAD, 91.),
+                self.tab(Page::Library, "Версии", LIBRARY, 111.),
+                self.tab(Page::Settings, "Настройки", SETTINGS, 138.),
                 space::horizontal(),
                 folder,
-                space().width(14),
+                space().width(9),
                 account
             ]
             .align_y(Center),
@@ -262,7 +263,8 @@ impl App {
             Some(Job::Login) => (GOLD, "Завершите вход в браузере Microsoft".into()),
             Some(Job::Restore) => (GOLD, "Проверяем сессию Microsoft…".into()),
             Some(Job::Game) => (OK, format!("Minecraft {} запущен", self.prefs.version)),
-            Some(job @ (Job::Inspect | Job::Download | Job::Java)) => {
+            Some(Job::Removing) => (GOLD, "Удаляем файлы клиента…".into()),
+            Some(job @ (Job::Inspect | Job::Download(_))) => {
                 let (fraction, message) = install_status(job, self.progress.snapshot());
                 progress = fraction;
                 (GOLD, message)
@@ -270,6 +272,9 @@ impl App {
             _ if self.error.is_some() => (ERROR, self.error.clone().unwrap_or_default()),
             _ if self.loading => (GOLD, "Загружаем данные Mojang…".into()),
             _ if self.notice.is_some() => (OK, self.notice.clone().unwrap_or_default()),
+            _ if self.page == Page::Library => {
+                (OK, "Здесь показаны только установки MineRust".into())
+            }
             _ if self.plan.is_some() => {
                 let size = self.plan.as_ref().map_or(0, |p| p.size());
                 (
@@ -361,6 +366,7 @@ impl App {
             self.header(),
             match self.page {
                 Page::Home => self.home(),
+                Page::Library => self.library_view(),
                 Page::Settings => self.settings(),
                 Page::Account => self.account(),
                 Page::Registration => self.registration(),
@@ -372,7 +378,11 @@ impl App {
 }
 
 pub(super) fn install_status(job: Job, stage: Stage) -> (f32, String) {
-    let subject = if job == Job::Java { "Java" } else { "игры" };
+    let subject = if job == Job::Download(Target::Java) {
+        "Java"
+    } else {
+        "игры"
+    };
     match stage {
         Stage::Preparing => (0., "Подготовка…".into()),
         Stage::Checking { checked, total } => (
@@ -405,7 +415,9 @@ pub(super) fn install_status(job: Job, stage: Stage) -> (f32, String) {
                 ),
             )
         }
-        Stage::Ready if job == Job::Java => (1., "Проверка установленной Java…".into()),
+        Stage::Ready if matches!(job, Job::Download(Target::Java | Target::Install)) => {
+            (1., "Проверка установленной Java…".into())
+        }
         Stage::Ready => (1., "Файлы готовы к запуску".into()),
     }
 }

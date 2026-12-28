@@ -5,6 +5,7 @@ mod auth;
 mod catalog;
 mod download;
 mod game;
+mod installations;
 mod settings;
 
 use anyhow::{Context, Result};

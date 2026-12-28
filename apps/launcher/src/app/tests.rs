@@ -1,4 +1,5 @@
 use super::*;
+mod installed;
 mod previews;
 use futures_util::StreamExt;
 use iced_runtime::core::{Event, Rectangle, clipboard, mouse, widget};
@@ -24,12 +25,12 @@ fn no_client_id_opens_setup_without_network_login() {
 fn cancellation_and_late_results_do_not_start_a_game() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = App::new(dir.path().into(), download::client().unwrap());
-    let _ = app.job(Job::Download, Task::none());
+    let _ = app.job(Job::Download(Target::Play), Task::none());
     let old_id = app.job_id;
     let _ = app.update(Message::Play);
-    assert_eq!(app.job, Some(Job::Download));
+    assert_eq!(app.job, Some(Job::Download(Target::Play)));
     let _ = app.update(Message::Cancel);
-    let _ = app.update(Message::Installed(old_id, Ok(())));
+    let _ = app.update(Message::Installed(old_id, Ok(None)));
     assert!(app.job.is_none());
     assert!(app.error.is_none());
     app.plan_id = 2;
@@ -44,7 +45,7 @@ fn file_check_supports_cancel_and_ignores_stale_results() {
     let _ = app.job(Job::Inspect, Task::none());
     let id = app.job_id;
     let _ = app.update(Message::Play);
-    let _ = app.update(Message::Installed(id, Ok(())));
+    let _ = app.update(Message::Installed(id, Ok(None)));
     assert_eq!(app.job, Some(Job::Inspect));
     let _ = app.update(Message::Cancel);
     let _ = app.update(Message::Inspected(id, Err("старый ответ".into())));
@@ -83,14 +84,12 @@ fn bytes_drive_progress_until_the_last_file_has_been_verified() {
         finished: 1,
         files: 2,
     };
-    let (progress, title) = view::install_status(Job::Download, stage(750));
+    let job = Job::Download(Target::Play);
+    let (progress, title) = view::install_status(job, stage(750));
     assert_eq!(progress, 0.75);
     assert!(title.contains("75%"));
-    assert!(view::install_status(Job::Download, stage(1000)).0 < 1.);
-    assert_eq!(
-        view::install_status(Job::Download, download::Stage::Ready).0,
-        1.
-    );
+    assert!(view::install_status(job, stage(1000)).0 < 1.);
+    assert_eq!(view::install_status(job, download::Stage::Ready).0, 1.);
 }
 
 // Exercise the actual widget layout and event handler without opening a desktop window.
