@@ -147,7 +147,10 @@ mod tests {
     async fn install_and_verify_java() {
         use crate::{catalog, download};
         let http = download::client().unwrap();
-        let root = tempfile::tempdir().unwrap();
+        let root = tempfile::Builder::new()
+            .prefix("MineRust проверка Java ")
+            .tempdir()
+            .unwrap();
         let releases = catalog::releases(&http).await.unwrap();
         let release = releases.iter().find(|r| r.id == "1.21.1").unwrap();
         let plan = catalog::prepare(&http, root.path(), release, "")
@@ -159,7 +162,24 @@ mod tests {
             .await
             .unwrap();
         check_java(&plan).await.unwrap();
+        let cached = download::inspect(root.path(), runtime, Default::default())
+            .await
+            .unwrap();
+        assert_eq!((cached.missing, cached.bytes), (0, 0));
         tokio::fs::write(&plan.java, b"corrupt").await.unwrap();
+        let repair = download::inspect(root.path(), runtime, Default::default())
+            .await
+            .unwrap();
+        assert_eq!(repair.missing, 1);
+        assert_eq!(
+            repair.bytes,
+            runtime
+                .iter()
+                .find(|f| f.path == plan.java)
+                .unwrap()
+                .source
+                .size
+        );
         download::install(&http, root.path(), runtime, Default::default())
             .await
             .unwrap();

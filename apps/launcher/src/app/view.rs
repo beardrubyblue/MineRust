@@ -1,4 +1,5 @@
-use super::{App, Job, Message, Ordering, Page};
+use super::{App, Job, Message, Page};
+use crate::download::{Stage, format_size};
 use iced::widget::{
     button, column, container, image, overlay, pick_list, progress_bar, row, scrollable, slider,
     space, stack, svg, text, text_input, tooltip,
@@ -476,29 +477,10 @@ impl App {
             Some(Job::Login) => (GOLD, "Завершите вход в браузере Microsoft".into()),
             Some(Job::Restore) => (GOLD, "Проверяем сессию Microsoft…".into()),
             Some(Job::Game) => (GOLD, "Игра запущена".into()),
-            Some(Job::Download | Job::Java) => {
-                let count = self.plan.as_ref().map_or(0, |p| {
-                    if self.job == Some(Job::Java) {
-                        p.runtime_count
-                    } else {
-                        p.files.len()
-                    }
-                });
-                let done = self.progress.load(Ordering::Relaxed);
-                progress = done as f32 / count.max(1) as f32;
-                let title = if self.job == Some(Job::Java) {
-                    "Подготовка Java"
-                } else {
-                    "Установка и проверка игры"
-                };
-                (
-                    GOLD,
-                    if count > 0 {
-                        format!("{title}  ·  {done} из {count} файлов")
-                    } else {
-                        title.into()
-                    },
-                )
+            Some(job @ (Job::Inspect | Job::Download | Job::Java)) => {
+                let (fraction, message) = install_status(job, self.progress.snapshot());
+                progress = fraction;
+                (GOLD, message)
             }
             _ if self.error.is_some() => (color!(0xff998f), self.error.clone().unwrap_or_default()),
             _ if self.loading => (GOLD, "Загружаем данные Mojang…".into()),
@@ -510,9 +492,9 @@ impl App {
                 (
                     color!(0x6adabb),
                     format!(
-                        "Каталог Mojang   ·   {}   ·   Установка ≈ {:.0} МиБ",
+                        "Каталог Mojang   ·   {}   ·   Всего {}",
                         version_count(self.releases.len()),
-                        size as f64 / 1048576.
+                        format_size(size)
                     ),
                 )
             }
@@ -529,15 +511,19 @@ impl App {
         let right: Ui = if self.abort.is_some() && self.page != Page::Home {
             action("Отменить", Message::Cancel, false)
         } else if self.page == Page::Home && self.job.is_none() {
-            button(
+            let check = button(text("Проверить файлы").size(14).font(MED))
+                .padding([7, 9])
+                .style(ghost)
+                .on_press_maybe(self.plan.is_some().then_some(Message::Inspect));
+            let refresh = button(
                 row![icon(RELOAD, 16.), text("Обновить").size(14).font(MED)]
                     .align_y(Center)
                     .spacing(8),
             )
             .padding([7, 9])
             .style(ghost)
-            .on_press_maybe((!self.loading).then_some(Message::Reload))
-            .into()
+            .on_press_maybe((!self.loading).then_some(Message::Reload));
+            row![check, refresh].spacing(5).align_y(Center).into()
         } else {
             space().into()
         };
@@ -565,6 +551,45 @@ impl App {
             self.footer()
         ]
         .into()
+    }
+}
+
+pub(super) fn install_status(job: Job, stage: Stage) -> (f32, String) {
+    let subject = if job == Job::Java { "Java" } else { "игры" };
+    match stage {
+        Stage::Preparing => (0., "Подготовка…".into()),
+        Stage::Checking { checked, total } => (
+            checked as f32 / total.max(1) as f32,
+            format!("Проверка файлов {subject}  ·  {checked} из {total}"),
+        ),
+        Stage::Downloading {
+            received,
+            bytes,
+            finished,
+            files,
+        } => {
+            let fraction = if bytes > 0 {
+                received as f32 / bytes as f32
+            } else {
+                finished as f32 / files.max(1) as f32
+            };
+            let fraction = if finished < files {
+                fraction.min(0.99)
+            } else {
+                1.0
+            };
+            (
+                fraction,
+                format!(
+                    "Загрузка {subject}  ·  {}%  ·  {} из {}  ·  Файлы {finished}/{files}",
+                    (fraction * 100.) as u32,
+                    format_size(received),
+                    format_size(bytes)
+                ),
+            )
+        }
+        Stage::Ready if job == Job::Java => (1., "Проверка установленной Java…".into()),
+        Stage::Ready => (1., "Файлы готовы к запуску".into()),
     }
 }
 

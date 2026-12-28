@@ -1,4 +1,7 @@
 use super::*;
+use futures_util::StreamExt;
+use iced_runtime::core::{Event, Rectangle, clipboard, mouse, widget};
+use iced_runtime::{Action, UserInterface, task, user_interface};
 
 #[test]
 fn no_client_id_opens_setup_without_network_login() {
@@ -31,4 +34,216 @@ fn cancellation_and_late_results_do_not_start_a_game() {
     app.plan_id = 2;
     let _ = app.update(Message::Prepared(1, Err("старый ответ".into())));
     assert!(app.error.is_none());
+}
+
+#[test]
+fn file_check_supports_cancel_and_ignores_stale_results() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = App::new(dir.path().into(), download::client().unwrap());
+    let _ = app.job(Job::Inspect, Task::none());
+    let id = app.job_id;
+    let _ = app.update(Message::Play);
+    let _ = app.update(Message::Installed(id, Ok(())));
+    assert_eq!(app.job, Some(Job::Inspect));
+    let _ = app.update(Message::Cancel);
+    let _ = app.update(Message::Inspected(id, Err("старый ответ".into())));
+    assert!(app.job.is_none());
+    assert!(app.error.is_none());
+    let _ = app.job(Job::Inspect, Task::none());
+    let info = download::Estimate {
+        cached: 3,
+        missing: 1,
+        bytes: 42,
+        disk_bytes: 4096,
+        available: 10000,
+    };
+    let _ = app.update(Message::Inspected(app.job_id, Ok(info)));
+    assert!(app.job.is_none());
+    assert!(app.notice.as_deref().unwrap().contains("3/4"));
+    assert!(app.notice.as_deref().unwrap().contains("42 Б"));
+    let _ = app.job(Job::Inspect, Task::none());
+    let _ = app.update(Message::Inspected(
+        app.job_id,
+        Ok(download::Estimate {
+            available: 10,
+            ..info
+        }),
+    ));
+    assert!(app.error.as_deref().unwrap().contains("Недостаточно места"));
+    assert!(app.job.is_none());
+    assert!(!dir.path().join("settings.toml").exists());
+}
+
+#[test]
+fn bytes_drive_progress_until_the_last_file_has_been_verified() {
+    let stage = |received| download::Stage::Downloading {
+        received,
+        bytes: 1000,
+        finished: 1,
+        files: 2,
+    };
+    let (progress, title) = view::install_status(Job::Download, stage(750));
+    assert_eq!(progress, 0.75);
+    assert!(title.contains("75%"));
+    assert!(view::install_status(Job::Download, stage(1000)).0 < 1.);
+    assert_eq!(
+        view::install_status(Job::Download, download::Stage::Ready).0,
+        1.
+    );
+}
+
+// Exercise the actual widget layout and event handler without opening a desktop window.
+fn click_label(app: &App, size: Size, label: &str) -> Vec<Message> {
+    struct FindLabel<'a>(&'a str, Option<Rectangle>);
+
+    impl widget::Operation for FindLabel<'_> {
+        fn traverse(&mut self, visit: &mut dyn FnMut(&mut dyn widget::Operation)) {
+            visit(self);
+        }
+
+        fn text(&mut self, _: Option<&widget::Id>, bounds: Rectangle, text: &str) {
+            if text == self.0 && self.1.is_none() {
+                self.1 = Some(bounds);
+            }
+        }
+    }
+
+    let mut renderer = iced::Renderer::new(view::FONT, iced::Pixels(16.));
+    let mut ui = UserInterface::build(
+        app.view(),
+        size,
+        user_interface::Cache::new(),
+        &mut renderer,
+    );
+    let mut target = FindLabel(label, None);
+    ui.operate(&renderer, &mut target);
+    let bounds = target.1.expect("Label missing from the view");
+    assert!(bounds.width > 0. && bounds.height > 0.);
+    assert!(bounds.x >= 0. && bounds.x + bounds.width <= size.width);
+    assert!(bounds.y >= 0. && bounds.y + bounds.height <= size.height);
+    let mut messages = vec![];
+    let _ = ui.update(
+        &[
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ],
+        mouse::Cursor::Available(bounds.center()),
+        &mut renderer,
+        &mut clipboard::Null,
+        &mut messages,
+    );
+    messages
+}
+
+async fn run_task(app: &mut App, mut task: Task<Message>) {
+    while let Some(mut actions) = task::into_stream(task) {
+        let Some(Action::Output(message)) = actions.next().await else {
+            panic!("Expected an application message");
+        };
+        assert!(actions.next().await.is_none());
+        task = app.update(message);
+        assert!(app.error.is_none(), "{:?}", app.error);
+    }
+}
+
+#[tokio::test]
+#[ignore = "Fetches Mojang manifests for a headless check of the launcher window"]
+async fn check_files_from_home_without_an_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Тест лаунчера");
+    let mut app = App::new(root.clone(), download::client().unwrap());
+    app.prefs.client_id.clear();
+    let label = "Проверить файлы";
+    let small = Size::new(840., 540.);
+    assert!(click_label(&app, small, label).is_empty());
+    let load = app.load();
+    run_task(&mut app, load).await;
+    assert_eq!(app.selected().unwrap().id, "1.21.1");
+    let files = app.plan.as_ref().unwrap().files.len();
+    assert!(files > 0);
+    for size in [small, Size::new(1040., 654.)] {
+        let [message] = click_label(&app, size, label).try_into().unwrap();
+        assert!(matches!(message, Message::Inspect));
+        let check = app.update(message);
+        assert_eq!(app.job, Some(Job::Inspect));
+        assert!(matches!(
+            click_label(&app, size, "Отменить").as_slice(),
+            [Message::Cancel]
+        ));
+        run_task(&mut app, check).await;
+        assert!(app.job.is_none());
+        assert!(app.notice.as_ref().unwrap().contains(&format!("0/{files}")));
+        assert!(click_label(&app, size, app.notice.as_ref().unwrap()).is_empty());
+        assert!(app.account.is_none());
+        assert!(!root.exists());
+    }
+
+    // Two Play messages can be queued before iced redraws the button.
+    // Leave the first login task unpolled so no browser or key store is opened.
+    app.prefs.client_id = "00000000-0000-4000-8000-000000000001".into();
+    let [play] = click_label(&app, small, "Играть").try_into().unwrap();
+    let login = app.update(play.clone());
+    assert_eq!(app.job, Some(Job::Login));
+    let id = app.job_id;
+    assert_eq!(app.update(play).units(), 0);
+    assert_eq!(app.job_id, id);
+    let [cancel] = click_label(&app, small, "Отменить").try_into().unwrap();
+    let _ = app.update(cancel);
+    assert!(app.job.is_none());
+    drop(login);
+
+    app.job = Some(Job::Game);
+    assert!(click_label(&app, small, "Игра запущена").is_empty());
+    assert_eq!(app.update(Message::Play).units(), 0);
+    assert_eq!(app.job, Some(Job::Game));
+    let _ = app.update(Message::Exited(Ok(())));
+    assert!(matches!(
+        click_label(&app, small, "Играть").as_slice(),
+        [Message::Play]
+    ));
+}
+
+#[tokio::test]
+#[ignore = "Checks release switching against Mojang manifests without starting the game"]
+async fn switching_releases_keeps_settings_and_separate_save_directories() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let new_app = || App::new(root.into(), download::client().unwrap());
+    let select = |app: &mut App, id: &str| {
+        let release = app.releases.iter().find(|r| r.id == id).unwrap().clone();
+        app.update(Message::Select(release))
+    };
+    let mut app = new_app();
+    let load = app.load();
+    run_task(&mut app, load).await;
+    let first = app.plan.clone().unwrap();
+    assert_eq!(first.version.id, "1.21.1");
+    assert_eq!(first.version.java_version.major_version, 21);
+    let saves = first.game_dir.join("saves");
+    std::fs::create_dir_all(&saves).unwrap();
+    std::fs::write(saves.join("marker"), b"1.21.1").unwrap();
+
+    let change = select(&mut app, "1.20.1");
+    run_task(&mut app, change).await;
+    let second = app.plan.clone().unwrap();
+    assert_eq!(second.version.java_version.major_version, 17);
+    assert_ne!(first.java, second.java);
+    assert_ne!(first.game_dir, second.game_dir);
+    assert_eq!(first.assets_dir, second.assets_dir);
+    assert!(!second.game_dir.join("saves/marker").exists());
+    drop(app);
+
+    let mut restarted = new_app();
+    let load = restarted.load();
+    run_task(&mut restarted, load).await;
+    assert_eq!(restarted.selected().unwrap().id, "1.20.1");
+    assert_eq!(restarted.plan.as_ref().unwrap().game_dir, second.game_dir);
+    let restore = select(&mut restarted, "1.21.1");
+    run_task(&mut restarted, restore).await;
+    let restored = &restarted.plan.as_ref().unwrap().game_dir;
+    assert_eq!(restored, &first.game_dir);
+    assert_eq!(
+        std::fs::read(restored.join("saves/marker")).unwrap(),
+        b"1.21.1"
+    );
 }

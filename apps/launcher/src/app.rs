@@ -11,7 +11,7 @@ use crate::{
 use anyhow::{Context, Result};
 use iced::{Size, Subscription, Task, Theme, window};
 use std::path::PathBuf;
-use std::sync::{Arc, atomic::Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -25,6 +25,7 @@ enum Page {
 enum Job {
     Login,
     Restore,
+    Inspect,
     Download,
     Java,
     Game,
@@ -52,6 +53,8 @@ enum Message {
     SignedIn(u64, bool, Response<Option<Arc<Account>>>),
     Logout,
     Play,
+    Inspect,
+    Inspected(u64, Response<download::Estimate>),
     InstallJava,
     Progress,
     Cancel,
@@ -140,7 +143,7 @@ impl App {
     }
 
     fn subscription(&self) -> Subscription<Message> {
-        if matches!(self.job, Some(Job::Download | Job::Java)) {
+        if matches!(self.job, Some(Job::Inspect | Job::Download | Job::Java)) {
             iced::time::every(Duration::from_millis(150)).map(|_| Message::Progress)
         } else {
             Subscription::none()
@@ -225,6 +228,23 @@ impl App {
         )
     }
 
+    fn inspect(&mut self) -> Task<Message> {
+        let Some(plan) = self.plan.clone() else {
+            return Task::none();
+        };
+        let root = self.root.clone();
+        self.progress = Progress::default();
+        let progress = self.progress.clone();
+        let id = self.job_id + 1;
+        self.job(
+            Job::Inspect,
+            Task::perform(
+                async move { report(download::inspect(&root, &plan.files, progress).await) },
+                move |result| Message::Inspected(id, result),
+            ),
+        )
+    }
+
     fn install(&mut self, java_only: bool) -> Task<Message> {
         let Some(plan) = self.plan.clone() else {
             return Task::none();
@@ -299,6 +319,7 @@ impl App {
                 Message::Cancel
                     | Message::Progress
                     | Message::SignedIn(..)
+                    | Message::Inspected(..)
                     | Message::Installed(..)
                     | Message::Exited(..)
                     | Message::Catalog(..)
@@ -406,6 +427,29 @@ impl App {
                 }
             }
             Message::Play => return Ok(self.install(false)),
+            Message::Inspect => return Ok(self.inspect()),
+            Message::Inspected(id, result)
+                if id == self.job_id && self.job == Some(Job::Inspect) =>
+            {
+                self.abort = None;
+                self.job = None;
+                let info = result.map_err(anyhow::Error::msg)?;
+                info.check_space()?;
+                self.notice = Some(if info.missing == 0 {
+                    format!(
+                        "Все файлы проверены ({})  ·  Загрузка не нужна",
+                        info.cached
+                    )
+                } else {
+                    format!(
+                        "В кэше {}/{}  ·  Скачать {}  ·  Свободно {}",
+                        info.cached,
+                        info.cached + info.missing,
+                        download::format_size(info.bytes),
+                        download::format_size(info.available)
+                    )
+                });
+            }
             Message::InstallJava => return Ok(self.install(true)),
             Message::Cancel => {
                 if let Some(abort) = self.abort.take() {
@@ -415,7 +459,9 @@ impl App {
                     self.notice = Some("Операция отменена".into());
                 }
             }
-            Message::Installed(id, result) if id == self.job_id => {
+            Message::Installed(id, result)
+                if id == self.job_id && matches!(self.job, Some(Job::Download | Job::Java)) =>
+            {
                 self.abort = None;
                 let job = self.job.take();
                 result.map_err(anyhow::Error::msg)?;

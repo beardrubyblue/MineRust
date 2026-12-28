@@ -1,20 +1,22 @@
 //! Verified Mojang downloads. No path or host supplied by a manifest is trusted implicitly.
+mod progress;
+pub use progress::{Progress, Stage};
+
 use anyhow::{Context, Result, bail, ensure};
-use futures_util::{TryStreamExt, stream};
-use reqwest::{Client, Url};
+use futures_util::{StreamExt, TryStreamExt, stream};
+use reqwest::{Client, RequestBuilder, Url};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use sha1::{Digest, Sha1};
-use std::path::{Path, PathBuf};
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
-};
+use std::io::ErrorKind;
+use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 use tokio::{
     fs,
     io::{AsyncReadExt, AsyncWriteExt},
 };
+
+const PARALLEL: usize = 8;
 
 pub fn client() -> Result<Client> {
     Ok(Client::builder()
@@ -119,16 +121,179 @@ pub async fn json<T: DeserializeOwned>(http: &Client, url: &str, hash: Option<&s
     serde_json::from_slice(&data).context("Не удалось прочитать ответ Mojang")
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct Estimate {
+    pub cached: usize,
+    pub missing: usize,
+    pub bytes: u64,
+    pub disk_bytes: u64,
+    pub available: u64,
+}
+
+pub fn format_size(bytes: u64) -> String {
+    const KIB: u64 = 1024;
+    const MIB: u64 = KIB * 1024;
+    const GIB: u64 = MIB * 1024;
+    match bytes {
+        n if n >= GIB => format!("{:.1} ГиБ", n as f64 / GIB as f64),
+        n if n >= MIB => format!("{:.1} МиБ", n as f64 / MIB as f64),
+        n if n >= KIB => format!("{:.1} КиБ", n as f64 / KIB as f64),
+        n => format!("{n} Б"),
+    }
+}
+
+impl Estimate {
+    pub fn check_space(&self) -> Result<()> {
+        ensure!(
+            self.available >= self.disk_bytes,
+            "Недостаточно места. Нужно {}, свободно {}. Освободите ещё {}",
+            format_size(self.disk_bytes),
+            format_size(self.available),
+            format_size(self.disk_bytes - self.available),
+        );
+        Ok(())
+    }
+}
+
+struct Pending<'a> {
+    file: &'a File,
+    url: Url,
+}
+
+struct Queue<'a> {
+    pending: Vec<Pending<'a>>,
+    estimate: Estimate,
+}
+
+fn disk_space(root: &Path) -> Result<fs4::FsStats> {
+    // A read-only preview must work before the first installation creates the directory.
+    for dir in root.ancestors() {
+        if dir.try_exists()? {
+            return Ok(fs4::statvfs(dir)?);
+        }
+    }
+    bail!("Каталог установки недоступен")
+}
+
+fn estimate(pending: &[Pending<'_>], total: usize, available: u64, block: u64) -> Result<Estimate> {
+    let mut bytes = 0u64;
+    let mut disk_bytes = 0u64;
+    let block = block.max(1);
+    for entry in pending {
+        let size = entry.file.source.size;
+        // A replacement is written next to the old file before it is renamed.
+        let allocated = size
+            .checked_next_multiple_of(block)
+            .context("Неверный размер файла")?;
+        bytes = bytes
+            .checked_add(size)
+            .context("Слишком большой объём загрузки")?;
+        disk_bytes = disk_bytes
+            .checked_add(allocated)
+            .context("Слишком большой объём установки")?;
+    }
+    Ok(Estimate {
+        cached: total - pending.len(),
+        missing: pending.len(),
+        bytes,
+        disk_bytes,
+        available,
+    })
+}
+
+async fn scan<'a>(root: &Path, files: &'a [File], progress: &Progress) -> Result<Queue<'a>> {
+    progress.set(Stage::Checking {
+        checked: 0,
+        total: files.len(),
+    });
+    let base = match fs::canonicalize(root).await {
+        Ok(dir) => Some(dir),
+        Err(e) if e.kind() == ErrorKind::NotFound => None,
+        Err(e) => return Err(e).context("Не удалось открыть каталог MineRust"),
+    };
+    let base = base.as_deref();
+    let mut checks = stream::iter(0..files.len())
+        .map(|index| async move {
+            let file = &files[index];
+            let result = file
+                .inspect(root, base)
+                .await
+                .with_context(|| file.label())?;
+            progress.checked();
+            Ok::<_, anyhow::Error>(result)
+        })
+        .buffer_unordered(PARALLEL);
+    let mut pending = Vec::new();
+    while let Some(item) = checks.try_next().await? {
+        if let Some(entry) = item {
+            pending.push(entry);
+        }
+    }
+    let dir = root.to_path_buf();
+    let stats = tokio::task::spawn_blocking(move || disk_space(&dir))
+        .await?
+        .context("Не удалось определить свободное место на диске")?;
+    let estimate = estimate(
+        &pending,
+        files.len(),
+        stats.available_space(),
+        stats.allocation_granularity(),
+    )?;
+    Ok(Queue { pending, estimate })
+}
+
+pub async fn inspect(root: &Path, files: &[File], progress: Progress) -> Result<Estimate> {
+    Ok(scan(root, files, &progress).await?.estimate)
+}
+
 impl File {
-    async fn cached(&self) -> Result<bool> {
-        let mut file = match fs::File::open(&self.path).await {
-            Ok(f) => f,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+    fn label(&self) -> String {
+        format!(
+            "Файл {}",
+            self.path.file_name().unwrap_or_default().to_string_lossy()
+        )
+    }
+
+    async fn inspect(&self, root: &Path, base: Option<&Path>) -> Result<Option<Pending<'_>>> {
+        ensure!(
+            hash_ok(&self.source.sha1),
+            "Неверная сумма в описании файла"
+        );
+        let url = trusted(&self.source.url)?;
+        let relative = self
+            .path
+            .strip_prefix(root)
+            .context("Файл вне каталога MineRust")?;
+        ensure!(
+            relative.file_name().is_some()
+                && relative
+                    .components()
+                    .all(|c| matches!(c, Component::Normal(_))),
+            "Недопустимый путь установки"
+        );
+        if let Some(base) = base
+            && self.cached(base).await?
+        {
+            return Ok(None);
+        }
+        Ok(Some(Pending { file: self, url }))
+    }
+
+    async fn cached(&self, base: &Path) -> Result<bool> {
+        let meta = match fs::symlink_metadata(&self.path).await {
+            Ok(m) => m,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
             Err(e) => return Err(e.into()),
         };
-        if file.metadata().await?.len() != self.source.size {
+        ensure!(meta.is_file(), "Ожидался обычный файл");
+        ensure!(
+            fs::canonicalize(&self.path).await?.starts_with(base),
+            "Файл вне каталога MineRust"
+        );
+        if meta.len() != self.source.size {
             return Ok(false);
         }
+        let mut file = fs::File::open(&self.path).await?;
         let mut hash = Sha1::new();
         let mut buf = vec![0u8; 65536];
         loop {
@@ -141,32 +306,28 @@ impl File {
         Ok(verify_digest(hash, &self.source.sha1).is_ok())
     }
 
-    async fn install(&self, http: &Client, root: &Path) -> Result<()> {
+    async fn fetch(&self, request: RequestBuilder, base: &Path, progress: &Progress) -> Result<()> {
         let src = &self.source;
-        ensure!(hash_ok(&src.sha1), "Неверная сумма в описании файла");
-        let url = trusted(&src.url)?;
         let dir = self.path.parent().context("Путь к файлу пуст")?;
-        ensure!(dir.starts_with(root), "Файл вне каталога MineRust");
         fs::create_dir_all(dir).await?;
         ensure!(
-            fs::canonicalize(dir)
-                .await?
-                .starts_with(fs::canonicalize(root).await?),
+            fs::canonicalize(dir).await?.starts_with(base),
             "Каталог за пределами MineRust"
         );
         if fs::symlink_metadata(&self.path)
             .await
-            .is_ok_and(|m| m.is_symlink())
+            .is_ok_and(|m| !m.is_file())
         {
-            bail!("Ссылка вместо файла")
+            bail!("Ожидался обычный файл")
         }
-        if self.cached().await? {
-            return Ok(());
-        }
-
+        let mut attempt = progress.attempt();
         let (temp, path) = tempfile::NamedTempFile::new_in(dir)?.into_parts();
         let mut out = fs::File::from_std(temp);
-        let mut res = http.get(url).send().await?.error_for_status()?;
+        let mut res = request.send().await?.error_for_status()?;
+        ensure!(
+            res.status().is_success(),
+            "Источник вернул неожиданный статус"
+        );
         let mut hash = Sha1::new();
         let mut size = 0;
         while let Some(chunk) = res.chunk().await? {
@@ -174,92 +335,102 @@ impl File {
             ensure!(size <= src.size, "Размер файла больше ожидаемого");
             hash.update(&chunk);
             out.write_all(&chunk).await?;
+            attempt.record(chunk.len() as u64);
         }
         ensure!(size == src.size, "Файл загружен не полностью");
         verify_digest(hash, &src.sha1)?;
         out.flush().await?;
         drop(out);
         path.persist(&self.path)?;
+        attempt.finish();
         Ok(())
     }
 }
 
-pub type Progress = Arc<AtomicUsize>;
+fn retryable(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<reqwest::Error>().is_some_and(|e| {
+        e.is_timeout()
+            || e.is_connect()
+            || e.is_body()
+            // Response::chunk reports an early EOF as a decode error.
+            || e.is_decode()
+            || e.status()
+                .is_some_and(|s| s.is_server_error() || s.as_u16() == 429)
+    })
+}
 
-pub async fn install(http: &Client, root: &Path, files: &[File], done: Progress) -> Result<()> {
-    stream::iter(files.iter().map(Ok::<_, anyhow::Error>))
-        .try_for_each_concurrent(8, |file| {
-            let done = done.clone();
-            async move {
-                for attempt in 0..=2 {
-                    match file.install(http, root).await {
-                        Ok(()) => break,
-                        Err(err)
-                            if attempt < 2
-                                && err.downcast_ref::<reqwest::Error>().is_some_and(|e| {
-                                    e.is_timeout()
-                                        || e.is_connect()
-                                        || e.is_body()
-                                        || e.status().is_some_and(|s| {
-                                            s.is_server_error() || s.as_u16() == 429
-                                        })
-                                }) =>
-                        {
-                            tokio::time::sleep(Duration::from_secs(1 << attempt)).await;
-                        }
-                        Err(err) => {
-                            return Err(err).with_context(|| {
-                                format!(
-                                    "Файл {}",
-                                    file.path.file_name().unwrap_or_default().to_string_lossy()
-                                )
-                            });
+fn install_error(error: anyhow::Error) -> anyhow::Error {
+    if error
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|e| e.kind() == ErrorKind::StorageFull)
+    {
+        return anyhow::anyhow!(
+            "Место на диске закончилось. Освободите место и повторите установку"
+        );
+    }
+    if let Some(err) = error.downcast_ref::<reqwest::Error>() {
+        if let Some(status) = err.status() {
+            return anyhow::anyhow!(
+                "Сервер загрузки вернул HTTP {}. Повторите установку позже",
+                status.as_u16()
+            );
+        }
+        return anyhow::anyhow!("Загрузка прервана. Проверьте подключение и повторите установку");
+    }
+    error
+}
+
+async fn transfer(
+    root: &Path,
+    queue: Queue<'_>,
+    progress: &Progress,
+    request: impl Fn(Url) -> RequestBuilder + Sync,
+) -> Result<()> {
+    let stats = queue.estimate;
+    stats.check_space()?;
+    if !queue.pending.is_empty() {
+        fs::create_dir_all(root).await?;
+        let base = fs::canonicalize(root).await?;
+        progress.set(Stage::Downloading {
+            received: 0,
+            bytes: stats.bytes,
+            finished: 0,
+            files: stats.missing,
+        });
+        stream::iter(queue.pending.into_iter().map(Ok::<_, anyhow::Error>))
+            .try_for_each_concurrent(PARALLEL, |entry| {
+                let base = &base;
+                let request = &request;
+                async move {
+                    for attempt in 0..=2 {
+                        let query = request(entry.url.clone());
+                        match entry.file.fetch(query, base, progress).await {
+                            Ok(()) => break,
+                            Err(err) if attempt < 2 && retryable(&err) => {
+                                tokio::time::sleep(Duration::from_secs(1 << attempt)).await;
+                            }
+                            Err(err) => {
+                                return Err(install_error(err)).with_context(|| entry.file.label());
+                            }
                         }
                     }
+                    Ok(())
                 }
-                done.fetch_add(1, Ordering::Relaxed);
-                Ok(())
-            }
-        })
-        .await
+            })
+            .await?;
+    }
+    progress.set(Stage::Ready);
+    Ok(())
+}
+
+pub async fn install(http: &Client, root: &Path, files: &[File], progress: Progress) -> Result<()> {
+    if files.is_empty() {
+        progress.set(Stage::Ready);
+        return Ok(());
+    }
+    let queue = scan(root, files, &progress).await?;
+    transfer(root, queue, &progress, |url| http.get(url)).await
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn rejects_path_and_origin_changes() {
-        for s in [
-            "../bad",
-            "/home",
-            "C:/root",
-            r"..\file",
-            "bin/file:ads",
-            "con.txt",
-            "nul",
-            "bin/.../ok",
-        ] {
-            assert!(relative(s).is_err(), "{s}");
-        }
-        assert!(relative("lib/security/cacerts").is_ok());
-        assert!(trusted("https://piston-meta.mojang.com.invalid/f").is_err());
-        assert!(trusted("http://piston-meta.mojang.com/f").is_err());
-    }
-    #[tokio::test]
-    async fn cache_verifies_content_not_just_size() {
-        let root = tempfile::tempdir().unwrap();
-        let file = File {
-            source: Source {
-                url: "https://libraries.minecraft.net/test".into(),
-                size: 3,
-                sha1: "a9993e364706816aba3e25717850c26c9cd0d89d".into(),
-            },
-            path: root.path().join("test"),
-        };
-        assert!(!file.cached().await.unwrap());
-        fs::write(&file.path, b"abc").await.unwrap();
-        file.install(&client().unwrap(), root.path()).await.unwrap();
-        fs::write(&file.path, b"bad").await.unwrap();
-        assert!(!file.cached().await.unwrap());
-    }
-}
+mod tests;

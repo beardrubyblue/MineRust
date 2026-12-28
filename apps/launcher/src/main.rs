@@ -57,7 +57,16 @@ async fn preview(id: &str) -> Result<()> {
         plan.runtime_count,
         plan.size() as f64 / 1048576.0
     );
-    Ok(())
+    let estimate = download::inspect(&root, &plan.files, Default::default()).await?;
+    println!(
+        "В кэше {} · Скачать {} файлов ({}) · Нужно на диске {} · Свободно {}",
+        estimate.cached,
+        estimate.missing,
+        download::format_size(estimate.bytes),
+        download::format_size(estimate.disk_bytes),
+        download::format_size(estimate.available)
+    );
+    estimate.check_space()
 }
 
 async fn cli() -> ExitCode {

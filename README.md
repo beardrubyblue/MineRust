@@ -20,13 +20,13 @@ cargo run --locked --release -p minerust-launcher
 
 The interface is currently in Russian. Select a release from **Версия игры** (Game version). Open the gear menu to adjust memory, choose an existing `java.exe`, or select **Установить Java** (Install Java). Leave the Java path blank for automatic selection. After the first build, you can start `target\release\minerust-launcher.exe` directly.
 
-To check the installation plan without downloading the game, run the following command from the repository root.
+Select **Проверить файлы** (Check files) on the home screen to see how many files are already valid, how much data is missing, and how much space is available. You can also run the check from the repository root.
 
 ```powershell
 cargo run --locked -p minerust-launcher -- plan 1.21.1
 ```
 
-The command reads Mojang's manifests and reports the Java version, file count, and total size before cache reuse. It works without a Microsoft account or a running server.
+Both checks read Mojang's manifests over the network and verify the local cache without installing Java or the game. Neither requires sign-in or a running server. The command also reports the required Java version and estimates disk usage based on the file system's allocation unit.
 
 ## Microsoft sign-in and game ownership
 
@@ -51,7 +51,9 @@ Use only the public client ID. This desktop flow requires no client secret. Play
 
 ## Downloads and local files
 
-The [catalog](apps/launcher/src/catalog.rs) lists official releases from 1.19 onward. The MVP excludes snapshots, modpacks, and mod loaders. The [downloader](apps/launcher/src/download.rs) checks allowed hosts, file sizes, and manifest hashes. Retrying an interrupted installation reuses verified files.
+The [catalog](apps/launcher/src/catalog.rs) lists official releases from 1.19 onward. The MVP excludes snapshots, modpacks, and mod loaders.
+
+The [downloader](apps/launcher/src/download.rs) checks each file's source, size, and manifest hash. It checks free space before downloading missing or damaged files. The progress bar tracks bytes transferred and shows how many files have passed verification. Cancelling keeps completed files. A retry starts each incomplete file from the beginning.
 
 MineRust keeps its data under `%LOCALAPPDATA%\MineRust` and leaves existing launcher installations alone.
 
@@ -89,7 +91,7 @@ cargo test --locked --workspace
 cargo build --locked --workspace
 ```
 
-The [authentication tests](apps/launcher/src/auth/tests.rs) use synthetic responses on loopback. Two additional Windows tests use a temporary Java download and a disposable Credential Manager entry. Run them with `cargo test --locked -p minerust-launcher -- --ignored`.
+The [authentication tests](apps/launcher/src/auth/tests.rs) and [download tests](apps/launcher/src/download/tests.rs) use synthetic responses on loopback. To run the additional checks on Windows, use `cargo test --locked -p minerust-launcher -- --ignored`. They read live manifests, test the interface without opening a window, switch releases in a temporary directory, download and repair a temporary Java runtime, and use a disposable Credential Manager entry.
 
 Project notes in Russian · [MVP roadmap](docs/mvp.md) · [Architecture](docs/architecture.md) · [Account setup](docs/microsoft.md) · [Release checklist](docs/acceptance.md)
 

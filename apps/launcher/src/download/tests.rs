@@ -1,0 +1,317 @@
+use super::*;
+use tokio::net::TcpListener;
+use tokio::time::{sleep, timeout};
+
+#[test]
+fn rejects_path_and_origin_changes() {
+    for s in [
+        "../bad",
+        "/home",
+        "C:/root",
+        r"..\file",
+        "bin/file:ads",
+        "con.txt",
+        "nul",
+        "bin/.../ok",
+    ] {
+        assert!(relative(s).is_err(), "{s}");
+    }
+    assert!(relative("lib/security/cacerts").is_ok());
+    assert!(trusted("https://piston-meta.mojang.com.invalid/f").is_err());
+    assert!(trusted("http://piston-meta.mojang.com/f").is_err());
+}
+
+fn sample(root: &Path, name: &str) -> File {
+    File {
+        source: Source {
+            url: format!("https://libraries.minecraft.net/{name}"),
+            size: 3,
+            sha1: "a9993e364706816aba3e25717850c26c9cd0d89d".into(),
+        },
+        path: root.join(name),
+    }
+}
+
+#[tokio::test]
+async fn read_only_check_counts_corruption_and_reuses_verified_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Мои игры").join("Тест 1.21.1");
+    let files = [
+        sample(&root, "ok"),
+        sample(&root, "broken"),
+        sample(&root, "missing"),
+    ];
+    let progress = Progress::default();
+    let initial = inspect(&root, &files, progress.clone()).await.unwrap();
+    assert_eq!((initial.bytes, initial.missing), (9, 3));
+    assert!(!root.exists());
+    fs::create_dir_all(&root).await.unwrap();
+    fs::write(&files[0].path, b"abc").await.unwrap();
+    fs::write(&files[1].path, b"bad").await.unwrap();
+    let queue = scan(&root, &files, &progress).await.unwrap();
+    assert_eq!(
+        progress.snapshot(),
+        Stage::Checking {
+            checked: 3,
+            total: 3
+        }
+    );
+    assert_eq!(
+        (
+            queue.estimate.cached,
+            queue.estimate.missing,
+            queue.estimate.bytes
+        ),
+        (1, 2, 6)
+    );
+    assert_eq!(fs::read(&files[1].path).await.unwrap(), b"bad");
+    assert!(!files[2].path.exists());
+
+    let (url, server) = responses(&[Send("abc"), Send("abc")]).await;
+    let http = mock_client();
+    transfer(&root, queue, &progress, |src| {
+        assert!(matches!(src.path(), "/broken" | "/missing"));
+        http.get(&url)
+    })
+    .await
+    .unwrap();
+    server.await.unwrap();
+    assert_eq!(progress.snapshot(), Stage::Ready);
+    let cached = scan(&root, &files, &progress).await.unwrap();
+    assert_eq!(
+        (
+            cached.estimate.cached,
+            cached.estimate.bytes,
+            cached.estimate.disk_bytes
+        ),
+        (3, 0, 0)
+    );
+    transfer(&root, cached, &progress, |_| panic!("Unexpected download"))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn insufficient_disk_space_stops_before_writing_or_connecting() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("До установки");
+    let files = [sample(&root, "a"), sample(&root, "b")];
+    let progress = Progress::default();
+    let mut queue = scan(&root, &files, &progress).await.unwrap();
+    queue.estimate = estimate(&queue.pending, files.len(), 8191, 4096).unwrap();
+    assert_eq!(queue.estimate.bytes, 6);
+    assert_eq!(queue.estimate.disk_bytes, 8192);
+    assert!(
+        estimate(&queue.pending, files.len(), 8192, 4096)
+            .unwrap()
+            .check_space()
+            .is_ok()
+    );
+    let err = transfer(&root, queue, &progress, |_| {
+        panic!("Unexpected network request")
+    })
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("Недостаточно места"));
+    assert!(!root.exists());
+}
+
+fn mock_client() -> Client {
+    Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(8))
+        .build()
+        .unwrap()
+}
+
+// The mock advertises three bytes even when we pause or cut the connection early.
+enum Reply {
+    Send(&'static str),
+    Stall(&'static str),
+}
+use Reply::{Send, Stall};
+
+async fn responses(replies: &'static [Reply]) -> (String, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        for reply in replies {
+            let (mut socket, _) = timeout(Duration::from_secs(10), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            let mut headers = Vec::new();
+            while !headers.windows(4).any(|s| s == b"\r\n\r\n") {
+                assert!(headers.len() < 8192);
+                assert!(socket.read_buf(&mut headers).await.unwrap() > 0);
+            }
+            let (Send(body) | Stall(body)) = reply;
+            let response =
+                format!("HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\n{body}");
+            socket.write_all(response.as_bytes()).await.unwrap();
+            if matches!(reply, Stall(_)) {
+                let _ = timeout(Duration::from_secs(6), socket.read_u8()).await;
+            }
+        }
+    });
+    (url, server)
+}
+
+#[tokio::test]
+async fn truncated_response_is_retried_without_counting_partial_bytes_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let files = [sample(root, "first"), sample(root, "interrupted")];
+    fs::write(&files[0].path, b"abc").await.unwrap();
+    let progress = Progress::default();
+    let queue = scan(root, &files, &progress).await.unwrap();
+    let (url, server) = responses(&[Send("ab"), Send("abc")]).await;
+    let http = mock_client();
+    transfer(root, queue, &progress, |source| {
+        assert_eq!(source.path(), "/interrupted");
+        assert!(matches!(
+            progress.snapshot(),
+            Stage::Downloading {
+                received: 0,
+                bytes: 3,
+                ..
+            }
+        ));
+        http.get(&url)
+    })
+    .await
+    .unwrap();
+    server.await.unwrap();
+    assert_eq!(progress.snapshot(), Stage::Ready);
+    assert_eq!(fs::read(&files[1].path).await.unwrap(), b"abc");
+    assert_eq!(std::fs::read_dir(root).unwrap().count(), 2);
+}
+
+#[tokio::test]
+async fn repeated_disconnects_stop_after_three_attempts_and_leave_the_cache_intact() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let files = [sample(root, "broken")];
+    fs::write(&files[0].path, b"old").await.unwrap();
+    let progress = Progress::default();
+    let queue = scan(root, &files, &progress).await.unwrap();
+    let (url, server) = responses(&[Send("a"), Send("ab"), Send("a")]).await;
+    let http = mock_client();
+    let attempts = std::sync::atomic::AtomicUsize::new(0);
+    let err = transfer(root, queue, &progress, |_| {
+        attempts.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        http.get(&url)
+    })
+    .await
+    .unwrap_err();
+    server.await.unwrap();
+    assert_eq!(attempts.into_inner(), 3);
+    let message = format!("{err:#}");
+    assert!(message.contains("Проверьте подключение"));
+    assert!(!message.contains(&url));
+    assert_eq!(fs::read(&files[0].path).await.unwrap(), b"old");
+    assert_eq!(std::fs::read_dir(root).unwrap().count(), 1);
+}
+
+#[tokio::test]
+async fn cancellation_rolls_back_partial_bytes_and_preserves_the_old_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let files = [sample(root, "first"), sample(root, "partial")];
+    fs::write(&files[0].path, b"abc").await.unwrap();
+    fs::write(&files[1].path, b"bad").await.unwrap();
+    let progress = Progress::default();
+    let queue = scan(root, &files, &progress).await.unwrap();
+    let http = mock_client();
+    let (url, server) = responses(&[Stall("ab")]).await;
+    {
+        let job = transfer(root, queue, &progress, |source| {
+            assert_eq!(source.path(), "/partial");
+            http.get(&url)
+        });
+        tokio::select! {
+            result = job => panic!("Transfer completed before cancellation: {result:?}"),
+            result = timeout(Duration::from_secs(5), async {
+                while !matches!(progress.snapshot(), Stage::Downloading { received:2, bytes:3, finished:0, .. }) {
+                    sleep(Duration::from_millis(5)).await;
+                }
+            }) => result.unwrap(),
+        }
+    }
+    server.abort();
+    assert!(matches!(
+        progress.snapshot(),
+        Stage::Downloading {
+            received: 0,
+            finished: 0,
+            ..
+        }
+    ));
+    assert_eq!(fs::read(&files[1].path).await.unwrap(), b"bad");
+    assert_eq!(std::fs::read_dir(root).unwrap().count(), 2);
+    let next = scan(root, &files, &progress).await.unwrap();
+    assert_eq!(next.estimate.missing, 1);
+    let (url, server) = responses(&[Send("abc")]).await;
+    transfer(root, next, &progress, |source| {
+        assert_eq!(source.path(), "/partial");
+        http.get(&url)
+    })
+    .await
+    .unwrap();
+    server.await.unwrap();
+    assert_eq!(fs::read(&files[1].path).await.unwrap(), b"abc");
+}
+
+#[tokio::test]
+async fn checksum_failure_does_not_replace_a_file_or_report_completion() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = sample(dir.path(), "broken");
+    fs::write(&file.path, b"old").await.unwrap();
+    let root = fs::canonicalize(dir.path()).await.unwrap();
+    let progress = Progress::default();
+    progress.set(Stage::Downloading {
+        received: 0,
+        bytes: 3,
+        finished: 0,
+        files: 1,
+    });
+    let (url, server) = responses(&[Send("bad"), Send("abc")]).await;
+    let http = mock_client();
+    let err = file
+        .fetch(http.get(&url), &root, &progress)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("контрольная сумма"));
+    assert_eq!(fs::read(&file.path).await.unwrap(), b"old");
+    assert!(matches!(
+        progress.snapshot(),
+        Stage::Downloading {
+            received: 0,
+            finished: 0,
+            ..
+        }
+    ));
+    file.fetch(http.get(&url), &root, &progress).await.unwrap();
+    server.await.unwrap();
+    assert!(matches!(
+        progress.snapshot(),
+        Stage::Downloading {
+            received: 3,
+            finished: 1,
+            ..
+        }
+    ));
+}
+
+#[tokio::test]
+async fn preview_rejects_bad_sources_and_escaping_paths_even_on_empty_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("empty");
+    let mut file = sample(&root, "local");
+    file.source.url = "http://localhost/bad".into();
+    assert!(inspect(&root, &[file], Progress::default()).await.is_err());
+    let mut file = sample(&root, "local");
+    file.path = root.join("..").join("escape");
+    assert!(inspect(&root, &[file], Progress::default()).await.is_err());
+    assert!(!root.exists());
+}
