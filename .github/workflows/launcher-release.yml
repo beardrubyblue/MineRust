@@ -1,0 +1,84 @@
+name: Windows launcher release
+
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  ASSET_NAME: MineRust-windows-x86_64.exe
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - name: Validate release version
+        shell: pwsh
+        run: |
+          $metadata = cargo +stable metadata --locked --format-version 1 --no-deps | ConvertFrom-Json
+          $version = ($metadata.packages | Where-Object name -eq 'minerust-launcher').version
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Expected a stable version' }
+          if ($env:GITHUB_EVENT_NAME -eq 'push' -and $env:GITHUB_REF_NAME -cne "v$version") {
+            throw 'The release tag must match the launcher package version'
+          }
+          "LAUNCHER_VERSION=$version" >> $env:GITHUB_ENV
+      - run: cargo +stable fmt --all -- --check
+      - run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo +stable test --locked --workspace
+      - name: Build and verify Windows x64 launcher
+        shell: pwsh
+        env:
+          MINERUST_CLIENT_ID: ${{ vars.MINERUST_CLIENT_ID }}
+        run: |
+          if ($env:GITHUB_EVENT_NAME -eq 'push' -and !$env:MINERUST_CLIENT_ID) {
+            throw 'Set the public MINERUST_CLIENT_ID repository variable for release builds'
+          }
+          cargo +stable build --release --locked --target x86_64-pc-windows-msvc -p minerust-launcher
+          if ($LASTEXITCODE) { exit 1 }
+          Copy-Item -LiteralPath 'target/x86_64-pc-windows-msvc/release/minerust-launcher.exe' -Destination $env:ASSET_NAME
+          $probe = Start-Process -FilePath (Resolve-Path $env:ASSET_NAME) -ArgumentList '--check-build', $env:LAUNCHER_VERSION -WindowStyle Hidden -Wait -PassThru
+          if ($probe.ExitCode -ne 0) { throw 'Build check failed' }
+          $env:MINERUST_TEST_BUILD = (Resolve-Path $env:ASSET_NAME).Path
+          cargo +stable test --locked -p minerust-launcher replace_running_windows_image -- --ignored
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: launcher-x64
+          path: ${{ env.ASSET_NAME }}
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: launcher-x64
+      - name: Publish only after GitHub confirms the asset digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          repo="$GITHUB_REPOSITORY"
+          digest="sha256:$(sha256sum "$ASSET_NAME" | cut -d ' ' -f 1)"
+          gh release create "$tag" "$ASSET_NAME" --repo "$repo" --verify-tag --draft \
+            --title "MineRust $tag" --generate-notes
+          gh api "repos/$repo/releases" | jq -e --arg tag "$tag" --arg name "$ASSET_NAME" --arg hash "$digest" '
+            any(.[]; .tag_name == $tag and .draft and (.prerelease | not) and
+              any(.assets[]; .name == $name and .state == "uploaded" and .digest == $hash))
+          '
+          gh release edit "$tag" --repo "$repo" --draft=false --latest

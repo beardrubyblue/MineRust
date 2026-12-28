@@ -149,10 +149,7 @@ impl App {
         let top = row![
             heading("Настройки"),
             space::horizontal(),
-            text(format!("Minecraft {}", self.prefs.version))
-                .font(MED)
-                .size(15)
-                .color(MUTED)
+            self.update_controls()
         ]
         .align_y(Center);
         let form = container(column![self.memory(), separator(), self.java_settings()].spacing(18))

@@ -3,6 +3,7 @@ mod icons;
 mod journal;
 mod library;
 mod settings;
+mod updates;
 
 use super::{App, Job, Message, Page, Target, versions};
 use crate::download::{Stage, format_size};
@@ -292,6 +293,7 @@ impl App {
     fn footer(&self) -> Ui<'_> {
         let mut progress = 0.;
         let (color, status) = match self.job {
+            Some(Job::Restarting) => (GOLD, "Устанавливаем обновление MineRust…".into()),
             Some(Job::Login) => (GOLD, "Завершите вход в браузере Microsoft".into()),
             Some(Job::Restore) => (GOLD, "Проверяем сессию Microsoft…".into()),
             Some(Job::Starting) => (GOLD, format!("Запуск Minecraft {}…", self.prefs.version)),
@@ -413,7 +415,7 @@ impl App {
                 if retry {
                     "Повторить"
                 } else {
-                    "Обновить"
+                    "Обновить список"
                 },
                 (!self.loading).then_some(Message::Reload),
             );

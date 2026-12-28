@@ -16,9 +16,11 @@ minerust-protocol.workspace = true
 oauth2 = { version = "5", default-features = false }
 open = "5"
 reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls-native-roots", "json"] }
+semver = "1"
 serde.workspace = true
 serde_json.workspace = true
 sha1 = "0.11"
+sha2 = "0.10"
 tempfile = "3"
 tokio = { workspace = true, features = ["fs", "process", "rt-multi-thread"] }
 toml = "1"

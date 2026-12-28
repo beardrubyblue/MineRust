@@ -3,6 +3,7 @@ mod installed;
 mod launch;
 mod previews;
 mod stability;
+mod updates;
 use futures_util::StreamExt;
 use iced_runtime::core::{Event, Rectangle, clipboard, mouse, widget};
 use iced_runtime::{Action, UserInterface, task, user_interface};

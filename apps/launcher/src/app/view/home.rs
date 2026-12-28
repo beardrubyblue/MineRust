@@ -257,6 +257,12 @@ impl App {
         // The tiny-skia renderer clips overlay layers to the banner's viewport.
         let hero = stack![space().width(Fill).height(Fill), art]
             .extend(self.picker.is_none().then(|| self.title()))
+            .extend(
+                self.picker
+                    .is_none()
+                    .then(|| self.update_banner())
+                    .flatten(),
+            )
             .width(Fill)
             .height(Fill)
             .clip(true);

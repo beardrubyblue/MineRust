@@ -41,7 +41,7 @@ fn is_default_id(id: &str) -> bool {
     id.is_empty() || app_id(BUNDLED_ID.trim()).is_ok_and(|bundled| id == bundled)
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Settings {
     pub version: String,

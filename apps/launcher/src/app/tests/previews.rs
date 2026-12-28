@@ -53,6 +53,18 @@ async fn render_previews() {
     let snapshot = |app: &App, name: &str| render(app, &destination, name, 1040, 654);
     snapshot(&app, "home");
     render(&app, &destination, "small", 840, 540);
+    {
+        use crate::app::updater::State;
+        let release = crate::updates::tests::update(&[0; 100]);
+        app.updater.state = State::Available(release.clone());
+        snapshot(&app, "update");
+        render(&app, &destination, "update-small", 840, 540);
+        app.updater.state = State::Downloading(release.clone(), Arc::new(63.into()));
+        render(&app, &destination, "updating", 840, 540);
+        app.updater.state = State::Ready(release);
+        render(&app, &destination, "restart", 840, 540);
+        app.updater.state = State::NoRelease;
+    }
     let _ = app.update(Message::ToggleVersions);
     let _ = app.update(Message::FilterVersions("1.21".into()));
     snapshot(&app, "versions");

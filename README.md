@@ -20,6 +20,15 @@ cargo run --locked --release -p minerust-launcher
 
 After the first build, you can start `target\release\minerust-launcher.exe` directly. The interface is currently in Russian.
 
+### Launcher updates
+
+On Windows x64, MineRust checks [GitHub Releases](https://github.com/beardrubyblue/MineRust/releases) in the background when the window opens. You can also use **Настройки → Проверить обновления** (Settings → Check for updates). An empty release list or a failed check leaves the game controls available.
+
+1. Select **Обновить** (Update) in the upper right to download a newer stable build. You can cancel with × beside the progress bar and keep using the launcher.
+2. Select **Перезапустить** (Restart) when you are ready. Finish any running game or installation and save or discard any edits in Settings first. Closing the window does not install an update.
+
+[Preview the update prompt](docs/update.png) with a simulated release. The [updater](apps/launcher/src/updates.rs) checks the asset size, GitHub's SHA-256 digest and the executable's embedded version. It keeps the previous executable in `.minerust-rollback` beside the launcher. Use a writable directory. The [release guide](docs/updates.md) covers publishing, checks and recovery.
+
 On the **Игра** (Play) tab, open **Версия игры** (Game version) and type a release number. The current release appears first until you start typing. Use the arrow keys to navigate, Enter to select, or Esc to close the list. The launcher remembers your selection.
 
 In **Настройки** (Settings), use the slider or the − and + buttons to set the memory limit. Leave the Java path blank for automatic selection, or enter the path to your own `java.exe`. Select **Сохранить** (Save) to apply changes. You can also install the required runtime ahead of time with **Установить Java** (Install Java).
@@ -98,6 +107,7 @@ MineRust keeps its data under `%LOCALAPPDATA%\MineRust` and leaves existing laun
 | `runtime` | Java runtimes managed by MineRust |
 | `cache` | Shared assets, libraries, and logging configuration |
 | `cache\releases.json` | Last saved list of release IDs and dates |
+| `updates\launcher-x64.pending` | Verified launcher download, checked again against GitHub metadata on the next launch |
 | `logs\launcher.log` | Local launcher events, with one rotated `launcher.previous.log` |
 | `versions\<id>\client.jar` | Official Java Edition client for that release |
 | `versions\<id>\.minerust-install.json` | Release ID, Java version, expected client size, and a pending flag during installation |
@@ -131,7 +141,7 @@ cargo test --locked --workspace
 cargo build --locked --workspace
 ```
 
-The [authentication tests](apps/launcher/src/auth/tests.rs) and [download tests](apps/launcher/src/download/tests.rs) use synthetic responses on loopback. To run the additional checks on Windows, use `cargo test --locked -p minerust-launcher -- --ignored`. They read live manifests, test the interface without opening a window, switch releases in a temporary directory, download and repair a temporary Java runtime, and use a disposable Credential Manager entry. The [launch tests](apps/launcher/src/app/tests/launch.rs) exercise a real Java 21 process with a version query and a missing test class. They use synthetic account data without downloading or launching Minecraft.
+The [authentication tests](apps/launcher/src/auth/tests.rs) and [download tests](apps/launcher/src/download/tests.rs) use synthetic responses on loopback. For additional Windows checks, build the release executable first with `cargo build --locked --release -p minerust-launcher`, then run `cargo test --locked -p minerust-launcher -- --ignored`. The [update tests](apps/launcher/src/updates/tests.rs) query public release metadata and replace a running test executable in a temporary directory. Other checks read live manifests, test the interface without opening a window, switch releases in a temporary directory, download and repair a temporary Java runtime, and use a disposable Credential Manager entry. The [launch tests](apps/launcher/src/app/tests/launch.rs) exercise a real Java 21 process with a version query and a missing test class. They use synthetic account data without downloading or launching Minecraft.
 
 To regenerate the interface previews in `target/launcher-preview`, run `cargo test --locked -p minerust-launcher render_previews -- --ignored`. The renderer uses a temporary profile with no account details. The populated library previews use simulated installations.
 

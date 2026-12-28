@@ -9,6 +9,7 @@ mod installations;
 mod journal;
 mod settings;
 mod storage;
+mod updates;
 
 use anyhow::{Context, Result};
 use minerust_protocol::{PROTOCOL_VERSION, status};
@@ -16,6 +17,17 @@ use std::{env, io, net::SocketAddr, process::ExitCode, time::Duration};
 use tokio::{net::TcpStream, time::timeout};
 
 fn main() -> ExitCode {
+    // The updater checks the downloaded build before replacing the launcher.
+    // This mode never opens the GUI or reads the player's profile.
+    if env::args_os().nth(1).is_some_and(|s| s == "--check-build") {
+        return if env::args_os().skip(2).eq([updates::CURRENT])
+            && settings::Settings::default().validate().is_ok()
+        {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     if env::args_os().len() == 1 {
         return match app::run() {
             Ok(()) => ExitCode::SUCCESS,

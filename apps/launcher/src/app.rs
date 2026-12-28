@@ -2,6 +2,7 @@ mod launch;
 mod library;
 #[cfg(test)]
 mod tests;
+mod updater;
 mod versions;
 mod view;
 use crate::{
@@ -37,6 +38,7 @@ enum Target {
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Job {
+    Restarting,
     Login,
     Restore,
     Inspect,
@@ -53,6 +55,7 @@ fn report<T>(result: Result<T>) -> Response<T> {
 
 #[derive(Clone, Debug)]
 enum Message {
+    Update(updater::Action),
     Library(library::Action),
     Reload,
     Catalog(u64, Response<Vec<Release>>),
@@ -100,6 +103,7 @@ struct App {
     catalog_warning: Option<String>,
     fallback: Option<Arc<Plan>>,
     library: Library,
+    updater: updater::Updater,
     journal: Journal,
     journal_open: bool,
     journal_note: Option<&'static str>,
@@ -129,6 +133,9 @@ pub fn run() -> Result<()> {
             app.journal.error(message);
         }
         let mut tasks = vec![app.load(), app.scan_library()];
+        if crate::updates::SUPPORTED {
+            tasks.push(app.update_launcher(updater::Action::Check));
+        }
         if app.settings_warning.is_none() && !app.prefs.client_id.is_empty() {
             tasks.push(app.sign_in(false, None));
         }
@@ -169,6 +176,7 @@ impl App {
             catalog_warning: None,
             fallback: None,
             library: Library::default(),
+            updater: updater::Updater::new(),
             journal: Journal::default(),
             journal_open: false,
             journal_note: None,
@@ -206,7 +214,7 @@ impl App {
         } else if self.picker.is_some() {
             subscriptions.push(versions::keys());
         }
-        if matches!(self.job, Some(Job::Inspect | Job::Download(_))) {
+        if matches!(self.job, Some(Job::Inspect | Job::Download(_))) || self.updater.downloading() {
             subscriptions
                 .push(iced::time::every(Duration::from_millis(150)).map(|_| Message::Progress));
         }
@@ -372,6 +380,12 @@ impl App {
     }
 
     fn handle(&mut self, message: Message) -> Result<Task<Message>> {
+        if let Message::Update(action) = message {
+            return Ok(self.update_launcher(action));
+        }
+        if self.job == Some(Job::Restarting) {
+            return Ok(Task::none());
+        }
         if self.job.is_some()
             && !matches!(
                 &message,
@@ -402,6 +416,7 @@ impl App {
                 }
                 // Invalidate queued login or download completions before the
                 // window manager receives the close command.
+                self.updater.cancel();
                 if let Some(handle) = self.abort.take() {
                     handle.abort();
                     self.job_id += 1;
