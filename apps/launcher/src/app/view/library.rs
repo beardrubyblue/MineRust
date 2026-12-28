@@ -30,7 +30,11 @@ impl App {
                 .get(&entry.id)
                 .map_or(entry.state == State::Installed, |check| check.missing == 0)
         });
-        let (glyph, title, action) = if self.plan.is_none() && !self.loading {
+        let (glyph, title, action) = if self.job == Some(Job::Starting) {
+            (PLAY, "Запуск…", Message::Play)
+        } else if self.job == Some(Job::Game) {
+            (PLAY, "Игра запущена", Message::Play)
+        } else if self.plan.is_none() && !self.loading {
             (RELOAD, "Повторить", Message::Reload)
         } else if ready {
             (PLAY, "Играть", Message::Play)

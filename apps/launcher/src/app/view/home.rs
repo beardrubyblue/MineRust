@@ -220,10 +220,12 @@ impl App {
     }
 
     fn launch(&self) -> Ui<'_> {
-        let busy = self.job == Some(Job::Game);
+        let busy = matches!(self.job, Some(Job::Starting | Job::Game));
         let cancel = self.abort.is_some();
         let (glyph, title, message) = if cancel {
             (CLOSE, "Отменить", Some(Message::Cancel))
+        } else if self.job == Some(Job::Starting) {
+            (PLAY, "Запуск…", None)
         } else if busy {
             (PLAY, "Игра запущена", None)
         } else {

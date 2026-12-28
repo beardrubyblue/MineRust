@@ -48,6 +48,16 @@ The **Версии** (Versions) tab lists vanilla releases in MineRust's own dat
 
 The local [installation record](apps/launcher/src/installations.rs) tracks completion and the expected client size. An older client file without a record is marked for verification. A full file check runs before each launch. MineRust locks the selected release during installation and while it monitors the game process.
 
+## Launch and troubleshooting
+
+MineRust checks the selected Java executable before downloading the client. With automatic selection it first installs or repairs the required runtime, then checks the Java version and architecture. The download counter covers both Java and the game.
+
+**Запуск…** (Starting) changes to **Игра запущена** (Game running) when Windows starts the game process. Reaching the main menu is a separate step inside Minecraft. Closing the launcher window during startup or play minimizes it and keeps the release locked. MineRust restores the window when the process exits if you used the close button.
+
+Open **Журнал событий** (Event log) using the terminal icon beside the folder in the header, or **Журнал** after a failure. The [example report](docs/journal.png) shows a simulated memory allocation error. For Java or memory problems, use **К настройкам** to change the runtime or memory limit. For missing libraries, use **Проверить файлы**.
+
+**Копировать** copies up to 100 recent events from this session. **Открыть файл** opens the local launcher log, which keeps one previous file and rotates at 128 KiB. If writing fails, the in-app report remains available. MineRust records predefined events, release and runtime versions, memory limits, exit codes and diagnostic categories. Raw console output, launch arguments and account details are excluded. Minecraft manages its own logs separately.
+
 ## Microsoft sign-in and game ownership
 
 The **Войти в Microsoft** (Sign in with Microsoft) and **Играть** (Play) buttons use the same [account flow](apps/launcher/src/auth.rs). Playing requires a personal Microsoft account with a Java Edition entitlement and a Minecraft profile.
@@ -82,6 +92,7 @@ MineRust keeps its data under `%LOCALAPPDATA%\MineRust` and leaves existing laun
 | `settings.toml` | Selected release, memory, Java path, and optional client ID override |
 | `runtime` | Java runtimes managed by MineRust |
 | `cache` | Shared assets, libraries, and logging configuration |
+| `logs\launcher.log` | Local launcher events, with one rotated `launcher.previous.log` |
 | `versions\<id>\client.jar` | Official Java Edition client for that release |
 | `versions\<id>\.minerust-install.json` | Release ID, Java version and expected client size |
 | `versions\<id>\.minerust.lock` | Per-release file lock, reusable after the process exits |
@@ -114,7 +125,7 @@ cargo test --locked --workspace
 cargo build --locked --workspace
 ```
 
-The [authentication tests](apps/launcher/src/auth/tests.rs) and [download tests](apps/launcher/src/download/tests.rs) use synthetic responses on loopback. To run the additional checks on Windows, use `cargo test --locked -p minerust-launcher -- --ignored`. They read live manifests, test the interface without opening a window, switch releases in a temporary directory, download and repair a temporary Java runtime, and use a disposable Credential Manager entry.
+The [authentication tests](apps/launcher/src/auth/tests.rs) and [download tests](apps/launcher/src/download/tests.rs) use synthetic responses on loopback. To run the additional checks on Windows, use `cargo test --locked -p minerust-launcher -- --ignored`. They read live manifests, test the interface without opening a window, switch releases in a temporary directory, download and repair a temporary Java runtime, and use a disposable Credential Manager entry. The [launch tests](apps/launcher/src/app/tests/launch.rs) exercise a real Java 21 process with a version query and a missing test class. They use synthetic account data without downloading or launching Minecraft.
 
 To regenerate the interface previews in `target/launcher-preview`, run `cargo test --locked -p minerust-launcher render_previews -- --ignored`. The renderer uses a temporary profile with no account details. The populated library previews use simulated installations.
 

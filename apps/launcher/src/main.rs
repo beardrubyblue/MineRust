@@ -6,7 +6,9 @@ mod catalog;
 mod download;
 mod game;
 mod installations;
+mod journal;
 mod settings;
+mod storage;
 
 use anyhow::{Context, Result};
 use minerust_protocol::{PROTOCOL_VERSION, status};

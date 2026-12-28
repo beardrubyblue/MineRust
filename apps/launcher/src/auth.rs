@@ -38,6 +38,17 @@ pub struct Account {
 }
 
 impl Account {
+    #[cfg(test)]
+    pub(crate) fn fixture() -> Self {
+        Self {
+            name: "test-player".into(),
+            uuid: "test-account-uuid".into(),
+            xuid: "test-account-xuid".into(),
+            access: "test-access-marker".into(),
+            expires: Instant::now() + Duration::from_secs(3600),
+        }
+    }
+
     pub fn needs_refresh(&self) -> bool {
         self.expires <= Instant::now() + Duration::from_secs(120)
     }

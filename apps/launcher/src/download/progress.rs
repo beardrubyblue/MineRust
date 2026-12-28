@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 pub enum Stage {
     #[default]
     Preparing,
+    ValidatingJava,
     Checking {
         checked: usize,
         total: usize,
@@ -24,6 +25,10 @@ pub struct Progress(Arc<Mutex<Stage>>);
 impl Progress {
     pub fn snapshot(&self) -> Stage {
         *self.0.lock().unwrap()
+    }
+
+    pub fn validating_java(&self) {
+        self.set(Stage::ValidatingJava);
     }
 
     pub(super) fn set(&self, stage: Stage) {

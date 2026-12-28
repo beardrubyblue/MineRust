@@ -1,13 +1,14 @@
 mod home;
 mod icons;
+mod journal;
 mod library;
 mod settings;
 
 use super::{App, Job, Message, Page, Target, versions};
 use crate::download::{Stage, format_size};
 use iced::widget::{
-    button, column, container, image, mouse_area, opaque, progress_bar, row, scrollable, slider,
-    space, stack, svg, text, text_input, tooltip,
+    button, column, container, image, mouse_area, opaque, progress_bar, responsive, row,
+    scrollable, slider, space, stack, svg, text, text_input, tooltip,
 };
 use iced::{
     Border, Center, Color, ContentFit, Degrees, Element, Fill, Font, Padding, Theme, color, font,
@@ -177,7 +178,7 @@ fn dot(color: Color) -> Ui<'static> {
 
 impl App {
     fn tab(&self, page: Page, title: &'static str, symbol: &str, width: f32) -> Ui<'static> {
-        let active = self.page == page;
+        let active = self.page == page && !self.journal_open;
         let glyph = if active {
             accent(symbol, 20.)
         } else {
@@ -211,7 +212,7 @@ impl App {
         .into()
     }
 
-    fn header(&self) -> Ui<'_> {
+    fn header(&self, compact: bool) -> Ui<'_> {
         let brand = row![icon(MARK, 33.), text("MineRust").font(BOLD).size(24)]
             .align_y(Center)
             .spacing(10);
@@ -222,7 +223,16 @@ impl App {
             )
         } else {
             (
-                row![icon(MS, 17.), text("Войти в Microsoft").size(15).font(MED)],
+                row![
+                    icon(MS, 17.),
+                    text(if compact {
+                        "Войти"
+                    } else {
+                        "Войти в Microsoft"
+                    })
+                    .size(15)
+                    .font(MED)
+                ],
                 Message::Login,
             )
         };
@@ -237,23 +247,45 @@ impl App {
                 .on_press(Message::Folder),
             "Папка MineRust",
         );
+        let journal = hint(
+            button(if self.journal_open || self.error.is_some() {
+                accent(JOURNAL, 21.)
+            } else {
+                icon(JOURNAL, 21.)
+            })
+            .padding(9)
+            .style(ghost)
+            .on_press(Message::ToggleJournal),
+            "Журнал событий",
+        );
         container(
             row![
                 brand,
-                space().width(18),
+                space().width(if compact { 10. } else { 18. }),
                 divider(25.),
                 space().width(9),
-                self.tab(Page::Home, "Игра", PAD, 91.),
-                self.tab(Page::Library, "Версии", LIBRARY, 111.),
-                self.tab(Page::Settings, "Настройки", SETTINGS, 138.),
+                self.tab(Page::Home, "Игра", PAD, if compact { 82. } else { 91. }),
+                self.tab(
+                    Page::Library,
+                    "Версии",
+                    LIBRARY,
+                    if compact { 100. } else { 111. }
+                ),
+                self.tab(
+                    Page::Settings,
+                    "Настройки",
+                    SETTINGS,
+                    if compact { 128. } else { 138. }
+                ),
                 space::horizontal(),
+                journal,
                 folder,
                 space().width(9),
                 account
             ]
             .align_y(Center),
         )
-        .padding(padding::horizontal(EDGE))
+        .padding(padding::horizontal(if compact { 20. } else { EDGE }))
         .into()
     }
 
@@ -262,12 +294,32 @@ impl App {
         let (color, status) = match self.job {
             Some(Job::Login) => (GOLD, "Завершите вход в браузере Microsoft".into()),
             Some(Job::Restore) => (GOLD, "Проверяем сессию Microsoft…".into()),
-            Some(Job::Game) => (OK, format!("Minecraft {} запущен", self.prefs.version)),
+            Some(Job::Starting) => (GOLD, format!("Запуск Minecraft {}…", self.prefs.version)),
+            Some(Job::Game) => (
+                OK,
+                format!(
+                    "Minecraft {} запущен  ·  Кнопка × свернёт лаунчер до выхода из игры",
+                    self.prefs.version
+                ),
+            ),
             Some(Job::Removing) => (GOLD, "Удаляем файлы клиента…".into()),
             Some(job @ (Job::Inspect | Job::Download(_))) => {
                 let (fraction, message) = install_status(job, self.progress.snapshot());
                 progress = fraction;
                 (GOLD, message)
+            }
+            _ if self.journal_open => {
+                if self.journal.file_ready {
+                    (
+                        OK,
+                        format!(
+                            r"Событий в окне  ·  {}     Файл  ·  logs\launcher.log",
+                            self.journal.rows.len()
+                        ),
+                    )
+                } else {
+                    (GOLD, "Журнал доступен только в этом окне".into())
+                }
             }
             _ if self.error.is_some() => (ERROR, self.error.clone().unwrap_or_default()),
             _ if self.loading => (GOLD, "Загружаем данные Mojang…".into()),
@@ -296,9 +348,29 @@ impl App {
                 bar: GOLD.into(),
                 border: Border::default(),
             });
-        let right: Ui = if self.abort.is_some() && self.page != Page::Home {
+        let right: Ui = if self.abort.is_some() && (self.page != Page::Home || self.journal_open) {
             action("Отменить", Message::Cancel, false)
-        } else if self.page == Page::Home && self.job.is_none() {
+        } else if self.error.is_some() && self.job.is_none() && !self.journal_open {
+            let mut buttons = row![].spacing(8).align_y(Center);
+            if self.plan.is_none()
+                && !self.loading
+                && matches!(self.page, Page::Home | Page::Library)
+            {
+                buttons = buttons.push(action("Повторить", Message::Reload, false));
+            } else if self.page != Page::Settings
+                && self.launch_error.is_some_and(|e| e.check_settings())
+            {
+                buttons = buttons.push(action("К настройкам", Message::Go(Page::Settings), false));
+            } else if self.plan.is_some()
+                && self.launch_error.is_some_and(|e| e.check_files())
+                && matches!(self.page, Page::Home | Page::Library)
+            {
+                buttons = buttons.push(action("Проверить файлы", Message::Inspect, false));
+            }
+            buttons
+                .push(action("Журнал", Message::ToggleJournal, false))
+                .into()
+        } else if self.page == Page::Home && self.job.is_none() && !self.journal_open {
             let item = |ico: &str, title: &'static str, msg| {
                 button(
                     row![icon(ico, 17.), text(title).size(14).font(MED)]
@@ -363,13 +435,17 @@ impl App {
 
     pub(super) fn view(&self) -> Ui<'_> {
         column![
-            self.header(),
-            match self.page {
-                Page::Home => self.home(),
-                Page::Library => self.library_view(),
-                Page::Settings => self.settings(),
-                Page::Account => self.account(),
-                Page::Registration => self.registration(),
+            responsive(|size| self.header(size.width < 930.)).height(72),
+            if self.journal_open {
+                self.journal_view()
+            } else {
+                match self.page {
+                    Page::Home => self.home(),
+                    Page::Library => self.library_view(),
+                    Page::Settings => self.settings(),
+                    Page::Account => self.account(),
+                    Page::Registration => self.registration(),
+                }
             },
             self.footer()
         ]
@@ -385,6 +461,7 @@ pub(super) fn install_status(job: Job, stage: Stage) -> (f32, String) {
     };
     match stage {
         Stage::Preparing => (0., "Подготовка…".into()),
+        Stage::ValidatingJava => (0., "Проверка версии и разрядности Java…".into()),
         Stage::Checking { checked, total } => (
             checked as f32 / total.max(1) as f32,
             format!("Проверка файлов {subject}  ·  {checked} из {total}"),
@@ -415,8 +492,11 @@ pub(super) fn install_status(job: Job, stage: Stage) -> (f32, String) {
                 ),
             )
         }
-        Stage::Ready if matches!(job, Job::Download(Target::Java | Target::Install)) => {
+        Stage::Ready if job == Job::Download(Target::Java) => {
             (1., "Проверка установленной Java…".into())
+        }
+        Stage::Ready if job == Job::Download(Target::Install) => {
+            (1., "Завершение установки…".into())
         }
         Stage::Ready => (1., "Файлы готовы к запуску".into()),
     }

@@ -1,5 +1,6 @@
 use super::*;
 mod installed;
+mod launch;
 mod previews;
 use futures_util::StreamExt;
 use iced_runtime::core::{Event, Rectangle, clipboard, mouse, widget};
@@ -287,7 +288,7 @@ async fn check_files_from_home_without_an_account() {
     assert!(click_label(&app, small, "Игра запущена").is_empty());
     assert_eq!(app.update(Message::Play).units(), 0);
     assert_eq!(app.job, Some(Job::Game));
-    let _ = app.update(Message::Exited(Ok(())));
+    let _ = app.update(Message::Exited(app.job_id, Ok(())));
     assert!(matches!(
         click_label(&app, small, "Играть").as_slice(),
         [Message::Play]

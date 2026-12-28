@@ -1,14 +1,22 @@
+mod diagnosis;
+#[cfg(test)]
+pub(crate) use diagnosis::Cause;
+pub use diagnosis::{Failure, monitor};
+
 use crate::{
     auth::Account,
     catalog::{Plan, allowed},
     settings::Settings,
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, bail};
 use serde_json::Value;
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
-use tokio::process::{Child, Command};
+use tokio::{
+    io::AsyncReadExt,
+    process::{Child, Command},
+};
 
 fn java(path: &Path) -> Command {
     let mut command = Command::new(path);
@@ -21,28 +29,61 @@ fn java(path: &Path) -> Command {
     command
 }
 
-pub async fn check_java(plan: &Plan) -> Result<()> {
-    let output = tokio::time::timeout(
-        Duration::from_secs(15),
-        java(&plan.java)
-            .args(["-XshowSettings:properties", "-version"])
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .output(),
-    )
+pub async fn check_java(plan: &Plan) -> Result<(), Failure> {
+    let mut child = java(&plan.java)
+        .args(["-XshowSettings:properties", "-version"])
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| Failure::from_io(e, Failure::JavaProbe))?;
+    tokio::time::timeout(Duration::from_secs(15), async {
+        const LIMIT: u64 = 128 * 1024;
+        let mut bytes = vec![];
+        child
+            .stderr
+            .take()
+            .ok_or(Failure::JavaProbe)?
+            .take(LIMIT + 1)
+            .read_to_end(&mut bytes)
+            .await
+            .map_err(|_| Failure::JavaProbe)?;
+        if bytes.len() as u64 > LIMIT
+            || !child
+                .wait()
+                .await
+                .map_err(|_| Failure::JavaProbe)?
+                .success()
+        {
+            return Err(Failure::JavaProbe);
+        }
+        validate_java(&bytes, plan.version.java_version.major_version)
+    })
     .await
-    .context("Java не ответила за 15 секунд")?
-    .context("Не удалось запустить java.exe")?;
-    let text = String::from_utf8_lossy(&output.stderr);
-    let version = plan.version.java_version.major_version;
-    ensure!(
-        output.status.success()
-            && text
-                .lines()
-                .any(|s| s.trim() == format!("java.specification.version = {version}"))
-            && text.lines().any(|s| s.trim() == "sun.arch.data.model = 64"),
-        "Требуется Java {version} x64. Очистите путь Java для автоматической установки"
-    );
+    .map_err(|_| Failure::JavaTimeout)?
+}
+
+fn validate_java(bytes: &[u8], expected: u32) -> Result<(), Failure> {
+    let text = String::from_utf8_lossy(bytes);
+    let property = |key| {
+        text.lines().find_map(|s| {
+            let (name, value) = s.split_once('=')?;
+            (name.trim() == key).then(|| value.trim())
+        })
+    };
+    let v = property("java.specification.version").ok_or(Failure::JavaProbe)?;
+    let actual = v
+        .strip_prefix("1.")
+        .unwrap_or(v)
+        .parse::<u32>()
+        .map_err(|_| Failure::JavaProbe)?;
+    if actual != expected {
+        return Err(Failure::JavaVersion { actual, expected });
+    }
+    if property("sun.arch.data.model") != Some("64")
+        || !matches!(property("os.arch"), Some("amd64" | "x86_64" | "x64"))
+    {
+        return Err(Failure::JavaArchitecture);
+    }
     Ok(())
 }
 
@@ -78,21 +119,37 @@ fn arguments(input: &[Value], variables: &[(&str, &str)]) -> Result<Vec<String>>
     Ok(out)
 }
 
-pub async fn start(plan: &Plan, prefs: &Settings, account: &Account) -> Result<Child> {
-    ensure!(
-        cfg!(all(target_os = "windows", target_arch = "x86_64")),
-        "Игру можно запустить на Windows x64"
-    );
-    check_java(plan).await?;
-    ensure!(!account.needs_refresh(), "Обновите вход перед запуском");
-    let game = plan.game_dir.to_string_lossy();
+pub async fn start(plan: &Plan, prefs: &Settings, account: &Account) -> Result<Child, Failure> {
+    if !cfg!(all(target_os = "windows", target_arch = "x86_64")) {
+        return Err(Failure::Spawn);
+    }
+    if account.needs_refresh() {
+        return Err(Failure::Session);
+    }
     let natives = plan
         .game_dir
         .parent()
-        .context("Нет каталога версии")?
+        .ok_or(Failure::Directory)?
         .join("natives");
-    tokio::fs::create_dir_all(&plan.game_dir).await?;
-    tokio::fs::create_dir_all(&natives).await?;
+    for dir in [&plan.game_dir, &natives] {
+        tokio::fs::create_dir_all(dir)
+            .await
+            .map_err(|_| Failure::Directory)?;
+    }
+    let mut command = command(plan, prefs, account, &natives).map_err(|_| Failure::Arguments)?;
+    spawn(&mut command)
+}
+
+fn spawn(command: &mut Command) -> Result<Child, Failure> {
+    command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| Failure::from_io(e, Failure::Spawn))
+}
+
+fn command(plan: &Plan, prefs: &Settings, account: &Account, natives: &Path) -> Result<Command> {
+    let game = plan.game_dir.to_string_lossy();
     let natives = natives.to_string_lossy();
     let classpath = std::env::join_paths(&plan.classpath)?
         .into_string()
@@ -131,59 +188,86 @@ pub async fn start(plan: &Plan, prefs: &Settings, account: &Account) -> Result<C
     if let Some(log) = &plan.log_argument {
         command.arg(log);
     }
-    command
-        .arg(&plan.version.main_class)
-        .args(args)
-        .spawn()
-        .context("Не удалось запустить Minecraft")
+    command.arg(&plan.version.main_class).args(args);
+    Ok(command)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(windows)]
-    #[tokio::test]
-    #[ignore = "Downloads a real Mojang Java runtime to a temporary directory"]
-    async fn install_and_verify_java() {
-        use crate::{catalog, download};
-        let http = download::client().unwrap();
-        let root = tempfile::Builder::new()
-            .prefix("MineRust проверка Java ")
-            .tempdir()
-            .unwrap();
-        let releases = catalog::releases(&http).await.unwrap();
-        let release = releases.iter().find(|r| r.id == "1.21.1").unwrap();
-        let plan = catalog::prepare(&http, root.path(), release, "")
-            .await
-            .unwrap();
-        let runtime = &plan.files[..plan.runtime_count];
-        assert!(!runtime.is_empty());
-        download::install(&http, root.path(), runtime, Default::default())
-            .await
-            .unwrap();
-        check_java(&plan).await.unwrap();
-        let cached = download::inspect(root.path(), runtime, Default::default())
-            .await
-            .unwrap();
-        assert_eq!((cached.missing, cached.bytes), (0, 0));
-        tokio::fs::write(&plan.java, b"corrupt").await.unwrap();
-        let repair = download::inspect(root.path(), runtime, Default::default())
-            .await
-            .unwrap();
-        assert_eq!(repair.missing, 1);
+    #[test]
+    fn validates_java_without_echoing_its_output() {
+        let value = |v, bits| {
+            format!(
+                "user.home = sensitive\r\n java.specification.version = {v}\r\n sun.arch.data.model = {bits} \r\n os.arch = amd64\r\n"
+            )
+        };
+        assert!(validate_java(value("21", 64).as_bytes(), 21).is_ok());
         assert_eq!(
-            repair.bytes,
-            runtime
-                .iter()
-                .find(|f| f.path == plan.java)
-                .unwrap()
-                .source
-                .size
+            validate_java(value("21", 64).replace("amd64", "aarch64").as_bytes(), 21),
+            Err(Failure::JavaArchitecture)
         );
-        download::install(&http, root.path(), runtime, Default::default())
+        assert_eq!(
+            validate_java(value("17", 64).as_bytes(), 21),
+            Err(Failure::JavaVersion {
+                actual: 17,
+                expected: 21
+            })
+        );
+        assert_eq!(
+            validate_java(value("1.8", 64).as_bytes(), 21),
+            Err(Failure::JavaVersion {
+                actual: 8,
+                expected: 21
+            })
+        );
+        assert_eq!(
+            validate_java(value("21", 32).as_bytes(), 21),
+            Err(Failure::JavaArchitecture)
+        );
+        assert_eq!(
+            validate_java(value("bad", 64).as_bytes(), 21),
+            Err(Failure::JavaProbe)
+        );
+        assert_eq!(validate_java(b"not a runtime", 21), Err(Failure::JavaProbe));
+    }
+
+    #[tokio::test]
+    async fn drains_both_pipes_and_reports_only_an_exit_code_and_category() {
+        // The helper is this test executable. No shell, account, game or external Java.
+        const CHILD: &str = "MINERUST_TEST_PIPE_WRITER";
+        if std::env::var_os(CHILD).is_some() {
+            use std::io::Write;
+            let data = [b'x'; 200_000];
+            std::io::stdout().write_all(&data).unwrap();
+            std::io::stderr().write_all(&data).unwrap();
+            eprintln!("--accessToken private-marker user@example.invalid");
+            println!("java.lang.OutOfMemoryError: Java heap space");
+            std::process::exit(42);
+        }
+        let mut command = java(&std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "game::tests::drains_both_pipes_and_reports_only_an_exit_code_and_category",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .kill_on_drop(true);
+        let child = spawn(&mut command).unwrap();
+        let outcome = tokio::time::timeout(Duration::from_secs(15), monitor(child))
             .await
             .unwrap();
-        check_java(&plan).await.unwrap();
+        assert_eq!(
+            outcome,
+            Err(Failure::Exit {
+                code: Some(42),
+                cause: Cause::Heap
+            })
+        );
+        let message = outcome.unwrap_err().to_string();
+        assert!(message.contains("42"));
+        assert!(!message.contains("private-marker") && !message.contains("user@"));
     }
     use serde_json::json;
     #[test]

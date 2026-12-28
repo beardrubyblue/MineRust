@@ -1715,6 +1715,7 @@ name = "minerust-launcher"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "directories",
  "fs4",
  "futures-util",

@@ -158,6 +158,7 @@ impl Estimate {
 
 struct Pending<'a> {
     file: &'a File,
+    index: usize,
     url: Url,
 }
 
@@ -217,7 +218,7 @@ async fn scan<'a>(root: &Path, files: &'a [File], progress: &Progress) -> Result
         .map(|index| async move {
             let file = &files[index];
             let result = file
-                .inspect(root, base)
+                .inspect(root, base, index)
                 .await
                 .with_context(|| file.label())?;
             progress.checked();
@@ -255,7 +256,12 @@ impl File {
         )
     }
 
-    async fn inspect(&self, root: &Path, base: Option<&Path>) -> Result<Option<Pending<'_>>> {
+    async fn inspect(
+        &self,
+        root: &Path,
+        base: Option<&Path>,
+        index: usize,
+    ) -> Result<Option<Pending<'_>>> {
         ensure!(
             hash_ok(&self.source.sha1),
             "Неверная сумма в описании файла"
@@ -277,7 +283,11 @@ impl File {
         {
             return Ok(None);
         }
-        Ok(Some(Pending { file: self, url }))
+        Ok(Some(Pending {
+            file: self,
+            index,
+            url,
+        }))
     }
 
     async fn cached(&self, base: &Path) -> Result<bool> {
@@ -381,47 +391,81 @@ fn install_error(error: anyhow::Error) -> anyhow::Error {
     error
 }
 
+async fn transfer_files(
+    base: &Path,
+    pending: Vec<Pending<'_>>,
+    progress: &Progress,
+    request: &(impl Fn(Url) -> RequestBuilder + Sync),
+) -> Result<()> {
+    stream::iter(pending.into_iter().map(Ok::<_, anyhow::Error>))
+        .try_for_each_concurrent(PARALLEL, |entry| async move {
+            for attempt in 0..=2 {
+                let query = request(entry.url.clone());
+                match entry.file.fetch(query, base, progress).await {
+                    Ok(()) => break,
+                    Err(err) if attempt < 2 && retryable(&err) => {
+                        tokio::time::sleep(Duration::from_secs(1 << attempt)).await;
+                    }
+                    Err(err) => {
+                        return Err(install_error(err)).with_context(|| entry.file.label());
+                    }
+                }
+            }
+            Ok(())
+        })
+        .await
+}
+
+// Keep one space estimate and one set of byte counters across the Java probe.
+// The manifest orders the runtime first, but the parallel scan can finish out of order.
+async fn transfer_in_order(
+    root: &Path,
+    queue: Queue<'_>,
+    progress: &Progress,
+    request: impl Fn(Url) -> RequestBuilder + Sync,
+    runtime_count: usize,
+    validate: impl Future<Output = Result<()>>,
+) -> Result<()> {
+    let stats = queue.estimate;
+    stats.check_space()?;
+    let base = if queue.pending.is_empty() {
+        root.to_owned()
+    } else {
+        fs::create_dir_all(root).await?;
+        fs::canonicalize(root).await?
+    };
+    progress.set(Stage::Downloading {
+        received: 0,
+        bytes: stats.bytes,
+        finished: 0,
+        files: stats.missing,
+    });
+    let pending = if runtime_count == 0 {
+        queue.pending
+    } else {
+        let (java, client) = queue
+            .pending
+            .into_iter()
+            .partition(|p| p.index < runtime_count);
+        transfer_files(&base, java, progress, &request).await?;
+        let completed = progress.snapshot();
+        progress.validating_java();
+        validate.await?;
+        progress.set(completed);
+        client
+    };
+    transfer_files(&base, pending, progress, &request).await?;
+    progress.set(Stage::Ready);
+    Ok(())
+}
+
 async fn transfer(
     root: &Path,
     queue: Queue<'_>,
     progress: &Progress,
     request: impl Fn(Url) -> RequestBuilder + Sync,
 ) -> Result<()> {
-    let stats = queue.estimate;
-    stats.check_space()?;
-    if !queue.pending.is_empty() {
-        fs::create_dir_all(root).await?;
-        let base = fs::canonicalize(root).await?;
-        progress.set(Stage::Downloading {
-            received: 0,
-            bytes: stats.bytes,
-            finished: 0,
-            files: stats.missing,
-        });
-        stream::iter(queue.pending.into_iter().map(Ok::<_, anyhow::Error>))
-            .try_for_each_concurrent(PARALLEL, |entry| {
-                let base = &base;
-                let request = &request;
-                async move {
-                    for attempt in 0..=2 {
-                        let query = request(entry.url.clone());
-                        match entry.file.fetch(query, base, progress).await {
-                            Ok(()) => break,
-                            Err(err) if attempt < 2 && retryable(&err) => {
-                                tokio::time::sleep(Duration::from_secs(1 << attempt)).await;
-                            }
-                            Err(err) => {
-                                return Err(install_error(err)).with_context(|| entry.file.label());
-                            }
-                        }
-                    }
-                    Ok(())
-                }
-            })
-            .await?;
-    }
-    progress.set(Stage::Ready);
-    Ok(())
+    transfer_in_order(root, queue, progress, request, 0, async { Ok(()) }).await
 }
 
 pub async fn install(http: &Client, root: &Path, files: &[File], progress: Progress) -> Result<()> {
@@ -431,6 +475,32 @@ pub async fn install(http: &Client, root: &Path, files: &[File], progress: Progr
     }
     let queue = scan(root, files, &progress).await?;
     transfer(root, queue, &progress, |url| http.get(url)).await
+}
+
+pub async fn install_with_java(
+    http: &Client,
+    root: &Path,
+    files: &[File],
+    runtime_count: usize,
+    progress: Progress,
+    validate: impl Future<Output = Result<()>>,
+) -> Result<()> {
+    if runtime_count == 0 {
+        progress.validating_java();
+        validate.await?;
+        return install(http, root, files, progress).await;
+    }
+    ensure!(runtime_count <= files.len(), "Неверный план установки Java");
+    let queue = scan(root, files, &progress).await?;
+    transfer_in_order(
+        root,
+        queue,
+        &progress,
+        |url| http.get(url),
+        runtime_count,
+        validate,
+    )
+    .await
 }
 
 #[cfg(test)]

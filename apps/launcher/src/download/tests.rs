@@ -158,6 +158,64 @@ async fn responses(replies: &'static [Reply]) -> (String, tokio::task::JoinHandl
 }
 
 #[tokio::test]
+async fn runtime_must_pass_before_any_game_file_and_progress_is_cumulative() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let files = [sample(root, "runtime"), sample(root, "client")];
+    let progress = Progress::default();
+    let http = mock_client();
+    let mut queue = scan(root, &files, &progress).await.unwrap();
+    queue.pending.sort_by_key(|p| std::cmp::Reverse(p.index));
+    let (url, server) = responses(&[Send("abc"), Send("abc")]).await;
+    transfer_in_order(
+        root,
+        queue,
+        &progress,
+        |source| {
+            if source.path() == "/client" {
+                assert!(matches!(
+                    progress.snapshot(),
+                    Stage::Downloading {
+                        received: 3,
+                        bytes: 6,
+                        finished: 1,
+                        files: 2,
+                    }
+                ));
+            }
+            http.get(&url)
+        },
+        1,
+        async {
+            assert_eq!(progress.snapshot(), Stage::ValidatingJava);
+            assert_eq!(fs::read(&files[0].path).await.unwrap(), b"abc");
+            assert!(!files[1].path.exists());
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+    server.await.unwrap();
+    assert_eq!(progress.snapshot(), Stage::Ready);
+    assert_eq!(fs::read(&files[1].path).await.unwrap(), b"abc");
+
+    fs::write(&files[1].path, b"old").await.unwrap();
+    let queue = scan(root, &files, &progress).await.unwrap();
+    let failure = transfer_in_order(
+        root,
+        queue,
+        &progress,
+        |_| panic!("Unexpected GET"),
+        1,
+        async { bail!("Incompatible Java") },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(failure.to_string(), "Incompatible Java");
+    assert_eq!(fs::read(&files[1].path).await.unwrap(), b"old");
+}
+
+#[tokio::test]
 async fn truncated_response_is_retried_without_counting_partial_bytes_twice() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

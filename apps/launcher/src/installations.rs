@@ -1,10 +1,11 @@
 //! Local MineRust installations. All paths are derived from a numeric release ID.
 //! The record is a completion hint, never a source of download URLs or launch arguments.
 use crate::catalog::{Plan, supported_id};
+use crate::storage::{folder, linked, regular};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, Metadata};
-use std::io::{ErrorKind, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -43,45 +44,6 @@ struct Record {
     java: u32,
 }
 
-fn linked(meta: &Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        // Reparse points include Windows directory junctions.
-        meta.file_attributes() & 0x400 != 0
-    }
-    #[cfg(not(windows))]
-    {
-        meta.is_symlink()
-    }
-}
-
-fn metadata(path: &Path) -> Result<Option<Metadata>> {
-    match fs::symlink_metadata(path) {
-        Ok(meta) => {
-            ensure!(!linked(&meta), "Ссылки в каталоге версии не поддерживаются");
-            Ok(Some(meta))
-        }
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.into()),
-    }
-}
-
-fn folder(path: &Path, create: bool) -> Result<bool> {
-    if create && metadata(path)?.is_none() {
-        match fs::create_dir(path) {
-            Ok(()) => (),
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => (),
-            Err(e) => return Err(e.into()),
-        }
-    }
-    let Some(meta) = metadata(path)? else {
-        return Ok(false);
-    };
-    ensure!(meta.is_dir(), "Ожидался каталог версии");
-    Ok(true)
-}
-
 fn versions(root: &Path, create: bool) -> Result<Option<PathBuf>> {
     let path = root.join("versions");
     Ok((folder(root, create)? && folder(&path, create)?).then_some(path))
@@ -94,15 +56,6 @@ fn directory(root: &Path, id: &str, create: bool) -> Result<PathBuf> {
         .join(id);
     ensure!(folder(&dir, create)?, "Версия уже удалена");
     Ok(dir)
-}
-
-fn regular(path: &Path) -> Result<Option<Metadata>> {
-    let meta = metadata(path)?;
-    ensure!(
-        meta.as_ref().is_none_or(Metadata::is_file),
-        "Ожидался обычный файл"
-    );
-    Ok(meta)
 }
 
 fn read_entry(dir: &Path, id: String) -> Result<Option<Entry>> {

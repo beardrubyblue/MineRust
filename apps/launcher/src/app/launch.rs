@@ -1,0 +1,174 @@
+use super::{App, Job, Message, Target};
+use crate::{
+    catalog::Plan,
+    download::{self, Progress},
+    game,
+    installations::Lease,
+};
+use anyhow::{Context, Result};
+use iced::{Task, futures::SinkExt};
+use std::path::PathBuf;
+use std::sync::Arc;
+use tokio::process::Child;
+
+type Installed = Result<Option<Arc<Lease>>, Arc<anyhow::Error>>;
+
+impl App {
+    pub(super) fn launch_failed(&mut self, reason: game::Failure) {
+        self.journal.failure(reason);
+        self.launch_error = Some(reason);
+        self.error = Some(reason.to_string());
+    }
+
+    pub(super) fn install(&mut self, target: Target) -> Task<Message> {
+        let Some(plan) = self.plan.clone() else {
+            return Task::none();
+        };
+        if target != Target::Java {
+            match &self.account {
+                None => return self.sign_in(true, Some(target)),
+                Some(account) if account.needs_refresh() => {
+                    return self.sign_in(false, Some(target));
+                }
+                _ => {}
+            }
+        }
+        self.journal.prepare(
+            &plan.version.id,
+            plan.version.java_version.major_version,
+            self.prefs.memory_gb,
+        );
+        self.journal.info(match target {
+            Target::Java => "Подготовка Java",
+            Target::Install => "Проверка и установка игры",
+            Target::Play => "Подготовка к запуску",
+        });
+        self.progress = Progress::default();
+        let (http, root, progress) = (self.http.clone(), self.root.clone(), self.progress.clone());
+        let id = self.job_id + 1;
+        self.job(
+            Job::Download(target),
+            Task::perform(
+                async move {
+                    prepare(target, http, root, plan, progress)
+                        .await
+                        .map_err(Arc::new)
+                },
+                move |result| Message::Installed(id, result),
+            ),
+        )
+    }
+
+    pub(super) fn finish_install(&mut self, result: Installed) -> Result<Task<Message>> {
+        self.abort = None;
+        let job = self.job.take();
+        self.library.checks.clear();
+        match (job, result) {
+            (_, Err(error)) => {
+                if let Some(reason) = error.downcast_ref::<game::Failure>() {
+                    self.launch_failed(*reason);
+                } else {
+                    self.journal.error(match self.progress.snapshot() {
+                        download::Stage::Preparing => {
+                            "Не удалось открыть папку версии. Возможно, она занята."
+                        }
+                        download::Stage::Checking { .. } => {
+                            "Не удалось проверить файлы или свободное место"
+                        }
+                        download::Stage::Downloading { .. } => "Ошибка загрузки или записи файлов",
+                        _ => "Не удалось завершить установку",
+                    });
+                    self.error = Some(format!("{error:#}"));
+                }
+            }
+            (Some(Job::Download(Target::Java)), Ok(_)) => {
+                self.journal.success("Java проверена и готова к запуску");
+                self.notice = Some("Java проверена и готова к запуску".into());
+            }
+            (Some(Job::Download(Target::Install)), Ok(Some(_))) => {
+                self.journal.success("Установка завершена без запуска игры");
+                self.notice = Some(format!("Minecraft {} установлен", self.prefs.version));
+            }
+            (Some(Job::Download(Target::Play)), Ok(Some(lease))) => {
+                let plan = self.plan.clone().context("Выберите версию")?;
+                let account = self.account.clone().context("Войдите в Microsoft")?;
+                let prefs = self.prefs.clone();
+                let launch =
+                    self.start(
+                        lease,
+                        async move { game::start(&plan, &prefs, &account).await },
+                    );
+                return Ok(Task::batch([launch, self.scan_library()]));
+            }
+            _ => {
+                self.journal.error("Установка не завершена");
+                self.error = Some("Установка не завершена".into());
+            }
+        }
+        Ok(self.scan_library())
+    }
+
+    // One non-cancellable task owns both the child and the lease. Never pass a
+    // Command, an account, console bytes or the process handle through iced.
+    pub(super) fn start(
+        &mut self,
+        lease: Arc<Lease>,
+        spawn: impl Future<Output = Result<Child, game::Failure>> + Send + 'static,
+    ) -> Task<Message> {
+        self.job_id += 1;
+        let id = self.job_id;
+        self.job = Some(Job::Starting);
+        self.journal.success("Java и файлы игры проверены");
+        self.journal.info("Запуск процесса игры");
+        Task::stream(iced::stream::channel(2, async move |mut sender| {
+            let result = match spawn.await {
+                Err(failure) => Err(failure),
+                Ok(child) => {
+                    let _ = sender.send(Message::Spawned(id)).await;
+                    game::monitor(child).await
+                }
+            };
+            drop(lease);
+            let _ = sender.send(Message::Exited(id, result)).await;
+        }))
+    }
+}
+
+async fn prepare(
+    target: Target,
+    http: reqwest::Client,
+    root: PathBuf,
+    plan: Arc<Plan>,
+    progress: Progress,
+) -> Result<Option<Arc<Lease>>> {
+    if target == Target::Java {
+        download::install(
+            &http,
+            &root,
+            &plan.files[..plan.runtime_count],
+            progress.clone(),
+        )
+        .await?;
+        progress.validating_java();
+        game::check_java(&plan).await?;
+        return Ok(None);
+    }
+    let dir = root.clone();
+    let version = plan.version.id.clone();
+    let lease = tokio::task::spawn_blocking(move || Lease::install(&dir, &version)).await??;
+    download::install_with_java(
+        &http,
+        &root,
+        &plan.files,
+        plan.runtime_count,
+        progress,
+        async { Ok(game::check_java(&plan).await?) },
+    )
+    .await?;
+    let lease = tokio::task::spawn_blocking(move || {
+        lease.complete(&plan)?;
+        Ok::<_, anyhow::Error>(lease)
+    })
+    .await??;
+    Ok(Some(Arc::new(lease)))
+}

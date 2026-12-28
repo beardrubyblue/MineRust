@@ -94,4 +94,24 @@ async fn render_previews() {
     render(&app, &destination, "library-confirm", 840, 540);
     let _ = app.update(Message::Go(Page::Home));
     render(&app, &destination, "home-installed", 840, 540);
+    app.journal = Journal::default();
+    app.journal.enable(dir.path());
+    app.journal.prepare("1.21.1", 21, 4);
+    app.journal.info("Подготовка к запуску");
+    app.journal.success("Java и файлы игры проверены");
+    app.journal.info("Запуск процесса игры");
+    app.job = Some(Job::Game);
+    app.journal.success("Процесс игры запущен");
+    render(&app, &destination, "running", 840, 540);
+    let _ = app.update(Message::Exited(
+        app.job_id,
+        Err(game::Failure::Exit {
+            code: Some(1),
+            cause: game::Cause::Memory,
+        }),
+    ));
+    render(&app, &destination, "launch-error", 840, 540);
+    let _ = app.update(Message::ToggleJournal);
+    snapshot(&app, "journal");
+    render(&app, &destination, "journal-small", 840, 540);
 }
