@@ -19,6 +19,7 @@ enum Page {
     Home,
     Settings,
     Account,
+    Registration,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Job {
@@ -198,6 +199,8 @@ impl App {
         if self.prefs.client_id.is_empty() {
             self.draft = self.prefs.clone();
             self.page = Page::Account;
+            self.notice = None;
+            self.error = None;
             return Task::none();
         }
         let http = self.http.clone();

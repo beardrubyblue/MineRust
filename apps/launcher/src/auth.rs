@@ -1,7 +1,7 @@
 //! Public desktop application. Only the refresh token is persisted, via the OS.
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use oauth2::{CsrfToken, PkceCodeChallenge};
-use reqwest::{Client, Response, StatusCode, Url};
+use reqwest::{Client, RequestBuilder, StatusCode, Url};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::fmt;
@@ -13,9 +13,21 @@ use tokio::{
 };
 
 const AUTH: &str = "https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize";
-const TOKEN: &str = "https://login.microsoftonline.com/consumers/oauth2/v2.0/token";
 const SCOPES: &str = "XboxLive.signin offline_access";
-const MINECRAFT: &str = "https://api.minecraftservices.com";
+
+struct Endpoints<'a> {
+    token: &'a str,
+    xbox: &'a str,
+    xsts: &'a str,
+    minecraft: &'a str,
+}
+
+const SERVICES: Endpoints<'static> = Endpoints {
+    token: "https://login.microsoftonline.com/consumers/oauth2/v2.0/token",
+    xbox: "https://user.auth.xboxlive.com/user/authenticate",
+    xsts: "https://xsts.auth.xboxlive.com/xsts/authorize",
+    minecraft: "https://api.minecraftservices.com",
+};
 
 pub struct Account {
     pub name: String,
@@ -98,27 +110,49 @@ struct MsToken {
     refresh_token: Option<String>,
 }
 
+// Never surface an upstream error description, URL, request body or token in the UI.
+fn microsoft_error(error: &str, refresh: bool) -> &'static str {
+    match error {
+        "access_denied" => "Вход отменён или разрешение на вход не предоставлено",
+        "unauthorized_client" | "invalid_client" => {
+            "Microsoft не принял приложение. Проверьте Client ID и поддержку личных аккаунтов"
+        }
+        "invalid_scope" => "Microsoft не принял разрешения приложения для Xbox Live",
+        "temporarily_unavailable" | "server_error" => {
+            "Сервис Microsoft временно недоступен. Повторите вход позже"
+        }
+        "invalid_grant" if !refresh => "Код входа недействителен или устарел. Начните вход заново",
+        _ if refresh => "Не удалось обновить вход Microsoft. Войдите заново",
+        _ => "Microsoft отклонил запрос. Проверьте Client ID и адрес возврата http://localhost",
+    }
+}
+
 fn parse_reply(target: &str, state: &str) -> Option<Result<String>> {
-    if !target.starts_with("/?") {
+    if !target.starts_with("/?") || target.contains('#') {
         return None;
     }
     let url = Url::parse(&format!("http://localhost{target}")).ok()?;
-    let param = |key: &str| {
-        url.query_pairs()
-            .find(|(k, _)| k == key)
-            .map(|(_, v)| v.into_owned())
-    };
-    if param("state").as_deref() != Some(state) {
+    let (mut received, mut code, mut error) = (None, None, None);
+    for (key, value) in url.query_pairs() {
+        let param = match key.as_ref() {
+            "state" => &mut received,
+            "code" => &mut code,
+            "error" => &mut error,
+            _ => continue,
+        };
+        if param.replace(value).is_some() {
+            return None;
+        }
+    }
+    if received.as_deref() != Some(state) || (code.is_some() && error.is_some()) {
         return None;
     }
-    if param("error").is_some() {
-        return Some(Err(anyhow::anyhow!(
-            "Пользователь отменил вход или Microsoft отказал в доступе"
-        )));
+    if let Some(error) = error {
+        return Some(Err(anyhow::anyhow!(microsoft_error(&error, false))));
     }
     Some(
-        param("code")
-            .filter(|s| !s.is_empty())
+        code.filter(|s| !s.is_empty())
+            .map(|s| s.into_owned())
             .context("Microsoft не вернул код входа"),
     )
 }
@@ -136,7 +170,10 @@ async fn callback(mut socket: TcpStream, state: &str, port: u16) -> Result<Optio
             break;
         }
     }
-    let Ok(request) = std::str::from_utf8(&buffer[..len]) else {
+    let Some(end) = buffer[..len].windows(4).position(|w| w == b"\r\n\r\n") else {
+        return Ok(None);
+    };
+    let Ok(request) = std::str::from_utf8(&buffer[..end]) else {
         return Ok(None);
     };
     let host = format!("host: localhost:{port}");
@@ -145,7 +182,13 @@ async fn callback(mut socket: TcpStream, state: &str, port: u16) -> Result<Optio
         .next()
         .and_then(|line| line.strip_prefix("GET "))
         .and_then(|s| s.split_ascii_whitespace().next())
-        .filter(|_| request.lines().any(|h| h.eq_ignore_ascii_case(&host)))
+        .filter(|_| {
+            let mut hosts = request.lines().filter(|h| {
+                h.split_once(':')
+                    .is_some_and(|(k, _)| k.eq_ignore_ascii_case("host"))
+            });
+            hosts.next().is_some_and(|h| h.eq_ignore_ascii_case(&host)) && hosts.next().is_none()
+        })
         .and_then(|target| parse_reply(target, state));
     let (status, body) = if result.is_some() {
         ("200 OK", "Вернитесь в MineRust. Эту вкладку можно закрыть.")
@@ -196,55 +239,80 @@ async fn browser_login(http: &Client, id: &str) -> Result<MsToken> {
     .await
     .context("Время ожидания входа истекло. Попробуйте ещё раз")??;
     drop(listener);
-    let response = http
-        .post(TOKEN)
-        .form(&[
-            ("grant_type", "authorization_code"),
-            ("code", &code),
-            ("client_id", id),
-            ("redirect_uri", &redirect),
-            ("code_verifier", verifier.secret()),
-            ("scope", SCOPES),
-        ])
-        .send()
-        .await?;
+    redeem_code(
+        http,
+        SERVICES.token,
+        id,
+        &code,
+        &redirect,
+        verifier.secret(),
+    )
+    .await
+}
+
+async fn redeem_code(
+    http: &Client,
+    url: &str,
+    id: &str,
+    code: &str,
+    redirect: &str,
+    verifier: &str,
+) -> Result<MsToken> {
+    let request = http.post(url).form(&[
+        ("grant_type", "authorization_code"),
+        ("code", code),
+        ("client_id", id),
+        ("redirect_uri", redirect),
+        ("code_verifier", verifier),
+        ("scope", SCOPES),
+    ]);
+    exchange(request, Step::Microsoft).await
+}
+
+async fn exchange(request: RequestBuilder, step: Step) -> Result<MsToken> {
+    let reply = service(request, step).await?;
+    let token: MsToken = serde_json::from_value(reply)
+        .map_err(|_| anyhow::anyhow!("Неожиданный ответ Microsoft"))?;
     ensure!(
-        response.status().is_success(),
-        "Microsoft отклонил запрос. Проверьте Client ID и адрес возврата http://localhost"
+        !token.access_token.is_empty(),
+        "Microsoft не вернул токен входа"
     );
-    response.json().await.context("Неожиданный ответ Microsoft")
+    ensure!(
+        token.refresh_token.as_deref() != Some(""),
+        "Microsoft вернул пустой токен обновления"
+    );
+    Ok(token)
+}
+
+async fn refresh_token(http: &Client, url: &str, id: &str, refresh: &str) -> Result<MsToken> {
+    let request = http.post(url).form(&[
+        ("grant_type", "refresh_token"),
+        ("client_id", id),
+        ("scope", SCOPES),
+        ("refresh_token", refresh),
+    ]);
+    exchange(request, Step::Refresh).await
 }
 
 pub async fn login(http: &Client, id: &str, interactive: bool) -> Result<Option<Account>> {
-    ensure!(!id.is_empty(), "Укажите Client ID в настройках");
+    ensure!(
+        !id.is_empty(),
+        "Вход в этой сборке MineRust пока не настроен"
+    );
     let token = if interactive {
         browser_login(http, id).await?
     } else {
         let Some(refresh) = vault::read(id)? else {
             return Ok(None);
         };
-        let response = http
-            .post(TOKEN)
-            .form(&[
-                ("grant_type", "refresh_token"),
-                ("client_id", id),
-                ("scope", SCOPES),
-                ("refresh_token", &refresh),
-            ])
-            .send()
-            .await?;
-        ensure!(
-            response.status().is_success(),
-            "Не удалось обновить вход Microsoft. Войдите заново"
-        );
-        response.json::<MsToken>().await?
+        refresh_token(http, SERVICES.token, id, &refresh).await?
     };
     // Preserve a rotated refresh token even if a later service is temporarily down.
     // For a new account only keep a session after the Minecraft profile is confirmed.
     if !interactive && let Some(refresh) = &token.refresh_token {
         vault::save(id, refresh)?;
     }
-    let account = minecraft(http, &token.access_token).await?;
+    let account = minecraft(http, &SERVICES, &token.access_token).await?;
     if interactive {
         let refresh = token
             .refresh_token
@@ -254,23 +322,83 @@ pub async fn login(http: &Client, id: &str, interactive: bool) -> Result<Option<
     Ok(Some(account))
 }
 
-async fn service(response: Response, step: &str) -> Result<Value> {
-    let status = response.status();
-    if step == "Minecraft Services" && status == StatusCode::FORBIDDEN {
-        bail!("Minecraft Services отказал в доступе (403). Проверьте разрешение для App ID")
+#[derive(Clone, Copy)]
+enum Step {
+    Microsoft,
+    Refresh,
+    Xbox,
+    Xsts,
+    Minecraft,
+    License,
+    Profile,
+}
+
+impl Step {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Microsoft | Self::Refresh => "Microsoft",
+            Self::Xbox => "Xbox Live",
+            Self::Xsts => "Xbox XSTS",
+            Self::Minecraft => "Minecraft Services",
+            Self::License => "Проверка лицензии",
+            Self::Profile => "Профиль",
+        }
     }
-    if step == "Профиль" && status == StatusCode::NOT_FOUND {
-        bail!("Создайте игровой профиль Java Edition в своём аккаунте Minecraft")
+
+    fn failure(self, status: StatusCode, body: &Value) -> anyhow::Error {
+        let message = match (self, status) {
+            (_, StatusCode::TOO_MANY_REQUESTS) => "Слишком много попыток входа. Повторите позже",
+            (_, status) if status.is_server_error() => {
+                return anyhow::anyhow!(
+                    "{} временно недоступен (HTTP {})",
+                    self.label(),
+                    status.as_u16()
+                );
+            }
+            (Self::Microsoft | Self::Refresh, _) => microsoft_error(
+                body["error"].as_str().unwrap_or_default(),
+                matches!(self, Self::Refresh),
+            ),
+            (Self::Xsts, StatusCode::UNAUTHORIZED) => match body["XErr"].as_u64() {
+                Some(2148916233) => "Проверьте, создан ли профиль Xbox для выбранного аккаунта",
+                Some(2148916238) => {
+                    "Попросите организатора семейной группы Microsoft проверить доступ к Xbox"
+                }
+                _ => "Xbox XSTS отклонил вход. Проверьте профиль Xbox и настройки аккаунта",
+            },
+            (Self::Minecraft, StatusCode::FORBIDDEN) => {
+                "Minecraft Services отказал в доступе (403). Проверьте разрешение для App ID"
+            }
+            (Self::Profile, StatusCode::NOT_FOUND) => {
+                "Создайте игровой профиль Java Edition в своём аккаунте Minecraft"
+            }
+            _ => return anyhow::anyhow!("{} — ошибка HTTP {}", self.label(), status.as_u16()),
+        };
+        anyhow::anyhow!(message)
     }
-    ensure!(
-        status.is_success(),
-        "{step} — ошибка HTTP {}",
-        status.as_u16()
-    );
-    response
-        .json()
+}
+
+async fn service(request: RequestBuilder, step: Step) -> Result<Value> {
+    let response = request
+        .timeout(Duration::from_secs(30))
+        .send()
         .await
-        .with_context(|| format!("{step} — ответ не распознан"))
+        .map_err(|error| {
+            if error.is_timeout() {
+                anyhow::anyhow!("{} не ответил вовремя. Повторите вход", step.label())
+            } else {
+                anyhow::anyhow!(
+                    "Нет связи с сервисом «{}». Проверьте подключение к интернету",
+                    step.label()
+                )
+            }
+        })?;
+    let status = response.status();
+    let body = response.json::<Value>().await;
+    if !status.is_success() {
+        return Err(step.failure(status, &body.unwrap_or(Value::Null)));
+    }
+    body.map_err(|_| anyhow::anyhow!("{} — ответ не распознан", step.label()))
 }
 
 fn field<'a>(json: &'a Value, path: &str) -> Result<&'a str> {
@@ -291,54 +419,61 @@ fn entitled(json: &Value) -> bool {
     })
 }
 
-async fn minecraft(http: &Client, token: &str) -> Result<Account> {
-    let xbox=service(http.post("https://user.auth.xboxlive.com/user/authenticate").json(&json!({
-        "Properties":{"AuthMethod":"RPS","SiteName":"user.auth.xboxlive.com","RpsTicket":format!("d={token}")},
-        "RelyingParty":"http://auth.xboxlive.com","TokenType":"JWT"
-    })).send().await?,"Xbox Live").await?;
+async fn minecraft(http: &Client, services: &Endpoints<'_>, token: &str) -> Result<Account> {
+    let xbox = service(
+        http.post(services.xbox).json(&json!({
+            "Properties": {
+                "AuthMethod": "RPS",
+                "SiteName": "user.auth.xboxlive.com",
+                "RpsTicket": format!("d={token}")
+            },
+            "RelyingParty": "http://auth.xboxlive.com",
+            "TokenType": "JWT"
+        })),
+        Step::Xbox,
+    )
+    .await?;
     let xsts = service(
-        http.post("https://xsts.auth.xboxlive.com/xsts/authorize")
-            .json(&json!({
-                "Properties":{"SandboxId":"RETAIL","UserTokens":[field(&xbox,"/Token")?]},
-                "RelyingParty":"rp://api.minecraftservices.com/","TokenType":"JWT"
-            }))
-            .send()
-            .await?,
-        "Xbox XSTS",
+        http.post(services.xsts).json(&json!({
+            "Properties": {"SandboxId": "RETAIL", "UserTokens": [field(&xbox, "/Token")?]},
+            "RelyingParty": "rp://api.minecraftservices.com/",
+            "TokenType": "JWT"
+        })),
+        Step::Xsts,
     )
     .await?;
     let user = field(&xsts, "/DisplayClaims/xui/0/uhs")?;
     let identity = format!("XBL3.0 x={user};{}", field(&xsts, "/Token")?);
+    let base = services.minecraft;
     let session = service(
-        http.post(format!("{MINECRAFT}/authentication/login_with_xbox"))
-            .json(&json!({"identityToken":identity}))
-            .send()
-            .await?,
-        "Minecraft Services",
+        http.post(format!("{base}/authentication/login_with_xbox"))
+            .json(&json!({"identityToken": identity})),
+        Step::Minecraft,
     )
     .await?;
     let access = field(&session, "/access_token")?;
     let rights = service(
-        http.get(format!("{MINECRAFT}/entitlements/mcstore"))
-            .bearer_auth(access)
-            .send()
-            .await?,
-        "Проверка лицензии",
+        http.get(format!("{base}/entitlements/mcstore"))
+            .bearer_auth(access),
+        Step::License,
     )
     .await?;
+    ensure!(
+        rights["items"].is_array(),
+        "Не удалось прочитать список прав на игру"
+    );
     ensure!(
         entitled(&rights),
         "Для этого аккаунта не подтверждено право на Minecraft Java Edition"
     );
     let profile = service(
-        http.get(format!("{MINECRAFT}/minecraft/profile"))
-            .bearer_auth(access)
-            .send()
-            .await?,
-        "Профиль",
+        http.get(format!("{base}/minecraft/profile"))
+            .bearer_auth(access),
+        Step::Profile,
     )
     .await?;
-    let uuid = uuid::Uuid::parse_str(field(&profile, "/id")?)?
+    let uuid = uuid::Uuid::parse_str(field(&profile, "/id")?)
+        .map_err(|_| anyhow::anyhow!("Minecraft вернул некорректный ID профиля"))?
         .simple()
         .to_string();
     let xuid = xsts
@@ -356,67 +491,4 @@ async fn minecraft(http: &Client, token: &str) -> Result<Account> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[cfg(windows)]
-    #[test]
-    #[ignore = "Uses a disposable Windows Credential Manager test entry"]
-    fn windows_credential_round_trip() {
-        let name = format!(
-            "test-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        );
-        assert!(vault::read(&name).unwrap().is_none());
-        vault::save(&name, "test-session").unwrap();
-        let loaded = vault::read(&name);
-        logout(&name).unwrap();
-        assert_eq!(loaded.unwrap().as_deref(), Some("test-session"));
-        assert!(vault::read(&name).unwrap().is_none());
-    }
-
-    #[tokio::test]
-    async fn loopback_returns_no_secrets_to_the_browser() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let mut browser = TcpStream::connect(addr).await.unwrap();
-        let (socket, _) = listener.accept().await.unwrap();
-        let req = format!(
-            "GET /?code=private-value&state=test HTTP/1.1\r\nHost: localhost:{}\r\n\r\n",
-            addr.port()
-        );
-        browser.write_all(req.as_bytes()).await.unwrap();
-        let code = callback(socket, "test", addr.port())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        assert_eq!(code, "private-value");
-        let mut reply = String::new();
-        browser.read_to_string(&mut reply).await.unwrap();
-        assert!(reply.starts_with("HTTP/1.1 200"));
-        assert!(!reply.contains("private-value"));
-    }
-    #[test]
-    fn only_accepts_the_current_login() {
-        assert!(parse_reply("/?state=bad&code=x", "ok").is_none());
-        assert!(parse_reply("/favicon.ico", "ok").is_none());
-        assert!(
-            parse_reply("/?state=ok&error=access_denied", "ok")
-                .unwrap()
-                .is_err()
-        );
-        assert_eq!(
-            parse_reply("/?code=a%2Bb&state=ok", "ok").unwrap().unwrap(),
-            "a+b"
-        );
-    }
-    #[test]
-    fn requires_java_ownership() {
-        assert!(!entitled(&json!({"items":[{"name":"unrelated"}]})));
-        assert!(entitled(&json!({"items":[{"name":"product_minecraft"}]})));
-    }
-}
+mod tests;

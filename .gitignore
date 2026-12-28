@@ -9,6 +9,7 @@ Thumbs.db
 .DS_Store
 
 # Local configuration, credentials and keys
+/.cargo/config.toml
 .env
 .env.*
 !.env.example

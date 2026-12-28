@@ -4,12 +4,15 @@ use super::*;
 fn no_client_id_opens_setup_without_network_login() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = App::new(dir.path().into(), download::client().unwrap());
+    app.prefs.client_id.clear();
     let _ = app.update(Message::Login);
     assert_eq!(app.page, Page::Account);
     assert!(app.job.is_none());
+    let _ = app.update(Message::Go(Page::Registration));
     let _ = app.update(Message::EditId("bad".into()));
     let _ = app.update(Message::Save(true));
     assert!(app.error.is_some());
+    assert_eq!(app.page, Page::Registration);
     assert!(!dir.path().join("settings.toml").exists());
 }
 

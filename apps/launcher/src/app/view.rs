@@ -202,7 +202,11 @@ impl App {
             )
             .style(ghost)
             .padding([9, 12])
-            .on_press(Message::Go(Page::Home))
+            .on_press(Message::Go(if self.page == Page::Registration {
+                Page::Account
+            } else {
+                Page::Home
+            }))
             .into()
         };
         let right: Ui = if self.page == Page::Home {
@@ -418,16 +422,39 @@ impl App {
                 .align_y(Center)
                 .spacing(10),
             );
+        } else if self.prefs.client_id.is_empty() {
+            form = form
+                .push(row![dot(GOLD), text("Вход в этой сборке пока не настроен").font(MED).size(19)]
+                    .align_y(Center).spacing(10))
+                .push(text("Разработчику нужно подключить MineRust к сервисам Microsoft и Minecraft. После этого для входа будет достаточно личного аккаунта с Minecraft Java Edition. Игрокам регистрироваться в Azure не нужно.")
+                    .size(16).color(MUTED));
         } else {
-            form=form.push(text("Для первого входа зарегистрируйте MineRust как настольное приложение. Включите личные аккаунты Microsoft и задайте адрес возврата http://localhost.").size(16).color(MUTED))
-            .push(row![
+            form = form
+                .push(text("В браузере выберите личный аккаунт Microsoft с доступом к Minecraft Java Edition.").size(16).color(MUTED))
+                .push(row![
+                    action("Войти в Microsoft", Message::Login, true),
+                    action("Сбросить сохранённый вход", Message::Logout, false)
+                ].spacing(12));
+        }
+        let form = form.push(action(
+            "Настройка приложения для разработчика",
+            Message::Go(Page::Registration),
+            false,
+        ));
+        scrollable(container(form).padding([18, 30]).center_x(Fill))
+            .height(Fill)
+            .into()
+    }
+
+    fn registration(&self) -> Ui<'_> {
+        let form = column![
+            text("Настройка входа MineRust").font(BOLD).size(32),
+            text("Для MineRust нужен один ID настольного приложения. В Microsoft Entra выберите личные аккаунты и адрес возврата http://localhost. Затем запросите доступ к Minecraft Services.").size(16).color(MUTED),
+            row![
                 action("1. Регистрация в Entra",Message::Link("https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade"),false),
                 action("2. Доступ к Minecraft API",Message::Link("https://aka.ms/mce-reviewappid"),false)
-            ].spacing(12));
-        }
-        if self.account.is_none() && !self.prefs.client_id.is_empty() {
-            form = form.push(action("Сбросить сохранённый вход", Message::Logout, false));
-        }
+            ].spacing(12)
+        ].spacing(20).max_width(730);
         let field = text_input(
             "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
             &self.draft.client_id,
@@ -436,7 +463,7 @@ impl App {
         .padding(12)
         .size(16)
         .on_input(Message::EditId);
-        let form=form.push(column![label("Application (client) ID"),field,text("Введите только публичный идентификатор приложения. Пароль вводится в браузере Microsoft.").size(14).color(MUTED)].spacing(9))
+        let form=form.push(column![label("Application (client) ID"),field,text("Укажите публичный ID MineRust из раздела «Обзор». Пароль и Client Secret сюда вводить нельзя.").size(14).color(MUTED)].spacing(9))
             .push(row![action("Сохранить",Message::Save(false),false),space::horizontal(),action("Сохранить и войти",Message::Save(true),true)].align_y(Center));
         scrollable(container(form).padding([18, 30]).center_x(Fill))
             .height(Fill)
@@ -533,6 +560,7 @@ impl App {
                 Page::Home => self.home(),
                 Page::Settings => self.settings(),
                 Page::Account => self.account(),
+                Page::Registration => self.registration(),
             },
             self.footer()
         ]
