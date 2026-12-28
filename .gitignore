@@ -1,0 +1,35 @@
+# Rust and editor output
+/target/
+**/*.rs.bk
+.idea/
+.vs/
+*.pdb
+*.log
+Thumbs.db
+.DS_Store
+
+# Local configuration, credentials and keys
+.env
+.env.*
+!.env.example
+*.local.toml
+*.pem
+*.key
+*.pfx
+*.p12
+accounts.json
+launcher_accounts.json
+
+# Local client files, private server state and backups
+/.minerust/
+/.minecraft/
+/run/
+/instances/
+/runtime/
+/worlds/
+/backups/
+*.jar
+*.sqlite*
+*.db
+*.db-wal
+*.db-shm

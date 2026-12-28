@@ -1,0 +1,9 @@
+[package]
+name = "minerust-server"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+minerust-protocol.workspace = true
+tokio.workspace = true
