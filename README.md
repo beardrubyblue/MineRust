@@ -1,65 +1,86 @@
 # MineRust
 
-**Первый MVP — самостоятельный лаунчер на Rust для ванильной Minecraft Java Edition под Windows.** Игрок входит через Microsoft, выбирает официальный выпуск и нажимает «Играть». Лаунчер сам устанавливает подходящую Java и файлы игры. Первой проверяем версию 1.21.1.
+[![Rust checks on Windows and Linux](https://github.com/beardrubyblue/MineRust/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/beardrubyblue/MineRust/actions/workflows/ci.yml)
 
-В MVP нет управления сборками, модами и загрузчиками Fabric, Forge или NeoForge. После лаунчера займёмся совместимым сервером на Rust для Linux VPS, затем отдельным игровым клиентом.
+MineRust is a standalone Rust launcher for **vanilla Minecraft Java Edition on Windows x64**. Pick an official release, choose a memory limit, and let the launcher select the required Java runtime. Each release has its own game directory and saves. The first target is **1.21.1 with Java 21**.
 
-[План MVP](docs/mvp.md) · [Подключение Microsoft](docs/microsoft.md) · [Архитектура](docs/architecture.md) · [Проверка релиза](docs/acceptance.md)
+**Development preview.** You can browse releases, inspect download sizes, and install or verify Java today. We have submitted MineRust for [Minecraft Services API review](https://help.minecraft.net/hc/en-us/articles/16254801392141-New-Java-Edition-Game-Service-API-Review-or-Application-Process). Approval is pending. Sign-in, ownership checks, installation, and game launch are implemented, but a full launch with a real account remains unverified.
 
-![Главное окно MineRust на Windows](docs/launcher.png)
+![MineRust on Windows with release 1.21.1, Java 21 and 4 GB of memory selected](docs/launcher.png)
 
-## Что работает сейчас
+## Try the launcher
 
-Первая версия лаунчера открывает окно с каталогом официальных релизов начиная с 1.19. Можно сменить версию, посмотреть полный размер файлов для установки, выбрать лимит памяти, установить и проверить Java без входа. Приложение хранит настройки и файлы в `%LOCALAPPDATA%\MineRust`. Данные игры разделены по версиям.
+Install [Rust stable](https://rustup.rs/) with the Windows MSVC toolchain and [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with the **Desktop development with C++** workload. Run these commands in PowerShell.
 
-Вход, проверка лицензии, загрузка игры и запуск JVM реализованы в коде. **Сквозной запуск игры пока не подтверждён.** Для него нужен [собственный App ID с доступом к Minecraft Services](docs/microsoft.md). Установка использует кэш проверенных файлов. После отмены возобновление начинается с проверки уже загруженных файлов.
-
-## Запуск лаунчера на Windows x64
-
-Для сборки нужны Rust stable, Cargo и MSVC из Visual Studio Build Tools с компонентами C++. Запусти команду в каталоге проекта.
-
-```sh
+```powershell
+git clone https://github.com/beardrubyblue/MineRust.git
+cd MineRust
 cargo run --locked --release -p minerust-launcher
 ```
 
-Для повторного запуска открой `target\release\minerust-launcher.exe`. В настройках можно оставить путь к Java пустым, чтобы лаунчер подобрал среду сам. Нажатие «Установить Java» в настройках загружает только среду Java для выбранного выпуска. Автоматическая установка игры запускается через «Играть» после подтверждения аккаунта.
+The interface is currently in Russian. Select a release from **Версия игры** (Game version). Open the gear menu to adjust memory, choose an existing `java.exe`, or select **Установить Java** (Install Java). Leave the Java path blank for automatic selection. After the first build, you can start `target\release\minerust-launcher.exe` directly.
 
-Команда ниже читает манифесты, подсчитывает файлы и общий размер для Windows x64 без загрузки игры. Значение включает общие файлы, которые уже могут быть в кэше.
+To check the installation plan without downloading the game, run the following command from the repository root.
 
-```sh
+```powershell
 cargo run --locked -p minerust-launcher -- plan 1.21.1
 ```
 
-## Отдельная проверка серверного прототипа
+The command reads Mojang's manifests and reports the Java version, file count, and total size before cache reuse. It works without a Microsoft account or a running server.
 
-Для этой проверки Java и аккаунт Minecraft не требуются.
+## Microsoft sign-in and game ownership
 
-В первом терминале из корня проекта запусти сервер.
+The **Войти в Microsoft** (Sign in with Microsoft) and **Играть** (Play) buttons use the same [account flow](apps/launcher/src/auth.rs). Playing requires a personal Microsoft account with a Java Edition entitlement and a Minecraft profile.
 
-```sh
+1. MineRust opens the system browser for Microsoft sign-in using OAuth 2.0 authorization code flow with PKCE. The launcher never asks for a password. It checks the one-time `state` value on a temporary loopback listener.
+2. The launcher exchanges the Microsoft token for Xbox Live and XSTS tokens, then requests a Minecraft Services session.
+3. It checks the account's Java Edition entitlement and retrieves the profile before [installing and starting the game](apps/launcher/src/app.rs). If either check fails, the launch stops. There is no offline login mode.
+
+Windows Credential Manager stores the refresh token. Signing out removes the saved MineRust session. The [game process](apps/launcher/src/game.rs) receives a short-lived access token, so keep full Java command lines and sign-in callback URLs out of bug reports.
+
+### Configuring a development build
+
+The repository omits the project's local registration details. To test sign-in with your own approved desktop application, register `http://localhost` as a [mobile and desktop redirect URI](https://learn.microsoft.com/en-us/entra/identity-platform/scenario-desktop-app-registration) for personal Microsoft accounts. Set the public application ID before compiling.
+
+```powershell
+$env:MINERUST_CLIENT_ID = Read-Host "Application (client) ID"
+cargo build --locked --release -p minerust-launcher
+```
+
+Use only the public client ID. This desktop flow requires no client secret. Players using a configured build can sign in directly.
+
+## Downloads and local files
+
+The [catalog](apps/launcher/src/catalog.rs) lists official releases from 1.19 onward. The MVP excludes snapshots, modpacks, and mod loaders. The [downloader](apps/launcher/src/download.rs) checks allowed hosts, file sizes, and manifest hashes. Retrying an interrupted installation reuses verified files.
+
+MineRust keeps its data under `%LOCALAPPDATA%\MineRust` and leaves existing launcher installations alone.
+
+| Path | Contents |
+| --- | --- |
+| `settings.toml` | Selected release, memory, Java path, and optional client ID override |
+| `runtime` | Java runtimes managed by MineRust |
+| `cache` | Shared assets, libraries, and logging configuration |
+| `versions\<id>\game` | Saves, settings, and logs for that release |
+
+## Server prototype
+
+The [server](apps/server) and [protocol library](crates/protocol) currently support server-list status and ping for Java Edition 1.21.1 (protocol 767). The server binds to `127.0.0.1:25565` and closes login attempts. Playable worlds and VPS deployment are future work.
+
+Run the server in one terminal and the status query in another.
+
+```powershell
 cargo run --locked -p minerust-server
 ```
 
-Во втором терминале проверь его через лаунчер.
-
-```sh
-cargo run --locked -p minerust-launcher -- status
+```powershell
+cargo run --locked -p minerust-launcher -- status 127.0.0.1:25565
 ```
 
-Ожидаемый ответ содержит `1.21.1`, `767`, задержку, `0/1` и сообщение о закрытом входе. Команда принимает дополнительный аргумент `IP:порт`. Код выхода 0 означает, что сервер ответил на ping и сообщил ожидаемый номер протокола.
+The query should print the server version, protocol, player count, and round-trip time. Stop the server with Ctrl+C.
 
-Для ручной проверки в Java Edition 1.21.1 добавь `127.0.0.1:25565` в список серверов и обнови его. На этом этапе проверяем только строку в списке. Вход в мир пока закрыт. Остановить сервер можно через `Ctrl+C`. Текущая сборка слушает только локальный адрес.
+## Development checks
 
-## Устройство репозитория
-
-| Путь | Что здесь находится |
-| --- | --- |
-| [apps/launcher](apps/launcher) | Окно лаунчера, настройки, вход, установка и запуск, команды `plan` и `status` |
-| [apps/server](apps/server) | TCP-сервер с ограничением времени и числа подключений |
-| [crates/protocol](crates/protocol) | Общий формат пакетов, запрос статуса, ping и тесты |
-| [.github/workflows/ci.yml](.github/workflows/ci.yml) | Автоматическая проверка на Windows и Linux |
-
-## Проверки перед коммитом
+[GitHub Actions](.github/workflows/ci.yml) runs the following checks on Windows and Ubuntu.
 
 ```sh
 cargo fmt --all -- --check
@@ -68,12 +89,10 @@ cargo test --locked --workspace
 cargo build --locked --workspace
 ```
 
-Дополнительные проверки Windows запускаются отдельно. Одна загружает настоящую среду Java 21 в тестовый каталог, проверяет запуск и восстановление повреждённого файла. Другая записывает и удаляет временную тестовую запись в диспетчере учётных данных Windows.
+The [authentication tests](apps/launcher/src/auth/tests.rs) use synthetic responses on loopback. Two additional Windows tests use a temporary Java download and a disposable Credential Manager entry. Run them with `cargo test --locked -p minerust-launcher -- --ignored`.
 
-```sh
-cargo test --locked -p minerust-launcher -- --ignored
-```
+Project notes in Russian · [MVP roadmap](docs/mvp.md) · [Architecture](docs/architecture.md) · [Account setup](docs/microsoft.md) · [Release checklist](docs/acceptance.md)
 
-В репозиторий входят собственный код и `Cargo.lock`. Файлы игры, учётные данные, локальные миры и резервные копии хранятся отдельно.
+---
 
-MineRust — независимый проект. Mojang и Microsoft его не одобряли и не поддерживают. На использование игры распространяется [Minecraft EULA](https://www.minecraft.net/en-us/eula).
+MineRust is an independent project. It is not affiliated with, endorsed by, or supported by Mojang or Microsoft. Game files are downloaded from official services and are excluded from this repository. The [Minecraft EULA](https://www.minecraft.net/en-us/eula) applies to the game.
