@@ -110,6 +110,35 @@ fn only_a_successful_install_leaves_a_completion_record() {
 }
 
 #[test]
+fn interrupted_install_survives_restart_before_and_after_the_client_is_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let id = "1.21.1";
+    let plan = plan(root, id);
+    Lease::install(root, id).unwrap().begin(&plan).unwrap();
+    let pending = scan(root).unwrap().pop().unwrap();
+    assert_eq!(pending.state, State::Interrupted);
+    assert_eq!(pending.bytes, 0);
+    assert_eq!(pending.java(), Some(21));
+    fs::write(&plan.files[0].path, b"abc").unwrap();
+    assert!(uninstall(root, &pending).is_err());
+    assert_eq!(scan(root).unwrap()[0].state, State::Interrupted);
+    Lease::install(root, id).unwrap().complete(&plan).unwrap();
+    let ready = scan(root).unwrap().pop().unwrap();
+    assert_eq!(ready.state, State::Installed);
+    Lease::install(root, id).unwrap().begin(&plan).unwrap();
+    assert!(uninstall(root, &ready).is_err());
+    let repair = scan(root).unwrap().pop().unwrap();
+    assert_eq!(repair.state, State::Interrupted);
+    fs::create_dir_all(plan.game_dir.join("saves")).unwrap();
+    let world = plan.game_dir.join("saves/world");
+    fs::write(&world, b"keep").unwrap();
+    uninstall(root, &repair).unwrap();
+    assert!(scan(root).unwrap().is_empty());
+    assert_eq!(fs::read(world).unwrap(), b"keep");
+}
+
+#[test]
 fn uninstall_keeps_worlds_screenshots_settings_java_cache_and_other_releases() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

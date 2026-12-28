@@ -32,6 +32,25 @@ async fn open_library(app: &mut App) {
 }
 
 #[tokio::test]
+async fn resume_in_the_library_requires_an_account_and_never_implicitly_plays() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let plan = plan(root, ID);
+    Lease::install(root, ID).unwrap().begin(&plan).unwrap();
+    let mut app = sample(root);
+    open_library(&mut app).await;
+    assert_eq!(app.library.entries.len(), 1);
+    let [message] = click_label(&app, Size::new(840., 540.), "Продолжить")
+        .try_into()
+        .unwrap();
+    assert!(matches!(message, Message::InstallVersion));
+    let _ = app.update(message);
+    assert_eq!(app.page, Page::Account);
+    assert!(app.job.is_none());
+    assert!(!plan.files[0].path.exists());
+}
+
+#[tokio::test]
 async fn standalone_install_requires_an_account_and_never_implicitly_plays() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = sample(dir.path());

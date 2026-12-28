@@ -1,8 +1,24 @@
+use crate::storage::{folder, regular, replace};
 use anyhow::{Context, Result, ensure};
 use directories::BaseDirs;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+
+const FILE: &str = "settings.toml";
+const BACKUP: &str = "settings.backup.toml";
+
+fn read(root: &Path, name: &str) -> Result<Option<Vec<u8>>> {
+    let path = root.join(name);
+    if !folder(root, false)? {
+        return Ok(None);
+    }
+    let Some(meta) = regular(&path)? else {
+        return Ok(None);
+    };
+    ensure!(meta.len() <= 64 * 1024, "Файл настроек слишком большой");
+    Ok(Some(std::fs::read(path)?))
+}
 
 // This is an application identifier, never a secret or a user credential.
 const BUNDLED_ID: &str = match option_env!("MINERUST_CLIENT_ID") {
@@ -54,14 +70,51 @@ pub fn data_root() -> Result<PathBuf> {
 }
 
 impl Settings {
-    pub fn load(root: &Path) -> Result<Self> {
-        let mut config: Self = match std::fs::read_to_string(root.join("settings.toml")) {
-            Ok(raw) => toml::from_str(&raw).context("Не удалось прочитать settings.toml")?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Self::default(),
-            Err(err) => return Err(err.into()),
-        };
+    fn parse(bytes: &[u8]) -> Result<Self> {
+        let raw = std::str::from_utf8(bytes)?.trim_start_matches('\u{feff}');
+        ensure!(!raw.trim().is_empty(), "Пустой файл настроек");
+        // TOML parser errors can include the entire offending line.
+        let mut config: Self =
+            toml::from_str(raw).map_err(|_| anyhow::anyhow!("Ошибка формата settings.toml"))?;
         config.validate()?;
         Ok(config)
+    }
+
+    fn defaults() -> Result<Self> {
+        let mut config = Self::default();
+        config.validate()?;
+        Ok(config)
+    }
+
+    pub fn load(root: &Path) -> Result<Self> {
+        match read(root, FILE)? {
+            Some(raw) => Self::parse(&raw),
+            None => Self::defaults(),
+        }
+    }
+
+    // Opening the launcher must not replace a broken file or resurrect
+    // a deleted profile. Only an explicit save can replace existing settings.
+    pub fn recover(root: &Path) -> (Self, Option<&'static str>) {
+        if let Ok(prefs) = Self::load(root) {
+            return (prefs, None);
+        }
+        if let Ok(Some(bytes)) = read(root, BACKUP)
+            && let Ok(prefs) = Self::parse(&bytes)
+        {
+            return (
+                prefs,
+                Some(
+                    "Не удалось прочитать настройки. Загружена резервная копия. Проверьте и сохраните настройки.",
+                ),
+            );
+        }
+        (
+            Self::defaults().unwrap_or_default(),
+            Some(
+                "Не удалось прочитать настройки. Используются исходные значения. Проверьте и сохраните настройки.",
+            ),
+        )
     }
 
     pub fn validate(&mut self) -> Result<()> {
@@ -69,6 +122,10 @@ impl Settings {
     }
 
     fn validate_with_id(&mut self, bundled: &str) -> Result<()> {
+        ensure!(
+            self.version.len() <= 24 && crate::catalog::supported_id(&self.version),
+            "Недопустимый номер версии"
+        );
         self.java_path = self.java_path.trim().trim_matches('"').to_owned();
         let local = self.client_id.trim();
         let id = if local.is_empty() {
@@ -99,18 +156,129 @@ impl Settings {
     }
 
     pub fn save(&self, root: &Path) -> Result<()> {
-        std::fs::create_dir_all(root)?;
-        let mut file = tempfile::NamedTempFile::new_in(root)?;
-        file.write_all(toml::to_string(self)?.as_bytes())?;
-        file.as_file().sync_all()?;
-        file.persist(root.join("settings.toml"))?;
-        Ok(())
+        let mut next = self.clone();
+        next.validate()?;
+        let data = toml::to_string(&next)?;
+        ensure!(data.len() <= 64 * 1024, "Настройки слишком большие");
+        folder(root, true)?;
+        match read(root, FILE)? {
+            Some(raw) => match Self::parse(&raw) {
+                Ok(previous) => replace(root, BACKUP, toml::to_string(&previous)?.as_bytes())?,
+                Err(_) => {
+                    // Retain the original bytes, even if they are not UTF-8.
+                    let mut copy = tempfile::Builder::new()
+                        .prefix("settings.invalid-")
+                        .suffix(".toml")
+                        .tempfile_in(root)?;
+                    copy.write_all(&raw)?;
+                    copy.as_file().sync_all()?;
+                    copy.keep()
+                        .context("Не удалось сохранить повреждённый файл настроек")?;
+                    if read(root, BACKUP)?.is_none_or(|bytes| Self::parse(&bytes).is_err()) {
+                        replace(root, BACKUP, data.as_bytes())?;
+                    }
+                }
+            },
+            None => replace(root, BACKUP, data.as_bytes())?,
+        }
+        replace(root, FILE, data.as_bytes()).context("Не удалось записать настройки")
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+
+    #[test]
+    fn damaged_preferences_recover_previous_values_and_preserve_original_on_save() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let mut prefs = Settings::load(root).unwrap();
+        prefs.memory_gb = 6;
+        prefs.save(root).unwrap();
+        prefs.memory_gb = 9;
+        prefs.save(root).unwrap();
+        let broken = b"\xff\x01test";
+        fs::write(root.join(FILE), broken).unwrap();
+        let (mut restored, warning) = Settings::recover(root);
+        assert!(warning.unwrap().contains("резервная"));
+        assert_eq!(restored.memory_gb, 6);
+        assert_eq!(fs::read(root.join(FILE)).unwrap(), broken);
+        restored.memory_gb = 8;
+        restored.save(root).unwrap();
+        let copy = fs::read_dir(root)
+            .unwrap()
+            .flatten()
+            .find(|f| {
+                f.file_name()
+                    .to_string_lossy()
+                    .starts_with("settings.invalid-")
+            })
+            .unwrap();
+        assert_eq!(fs::read(copy.path()).unwrap(), broken);
+        let (saved, warning) = Settings::recover(root);
+        assert!(warning.is_none());
+        assert_eq!(saved.memory_gb, 8);
+        assert_eq!(
+            Settings::parse(&fs::read(root.join(BACKUP)).unwrap())
+                .unwrap()
+                .memory_gb,
+            6
+        );
+    }
+
+    #[test]
+    fn bad_or_missing_backup_uses_validated_defaults_without_echoing_file_contents() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        fs::write(root.join(BACKUP), "memory_gb=99").unwrap();
+        for invalid in ["", "memory_gb=0", "version='../bad'", "private-marker = ["] {
+            fs::write(root.join(FILE), invalid).unwrap();
+            let (default, warning) = Settings::recover(root);
+            assert!(!warning.unwrap().contains("private-marker"));
+            assert_eq!(default.client_id, Settings::defaults().unwrap().client_id);
+            assert_eq!(default.version, "1.21.1");
+            assert_eq!(fs::read_to_string(root.join(FILE)).unwrap(), invalid);
+            assert!(!format!("{:#}", Settings::load(root).unwrap_err()).contains("private-marker"));
+        }
+        fs::remove_file(root.join(FILE)).unwrap();
+        fs::write(root.join(BACKUP), "memory_gb=8").unwrap();
+        let (new, warning) = Settings::recover(root);
+        assert!(warning.is_none());
+        assert_eq!(new.memory_gb, 4);
+    }
+
+    #[test]
+    fn saving_recovered_defaults_rebuilds_an_unusable_backup() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        fs::write(root.join(FILE), b"\xff").unwrap();
+        fs::write(root.join(BACKUP), "memory_gb = 0").unwrap();
+        let (mut prefs, warning) = Settings::recover(root);
+        assert!(warning.is_some());
+        prefs.memory_gb = 6;
+        prefs.save(root).unwrap();
+        fs::write(root.join(FILE), b"\xff").unwrap();
+        let (recovered, warning) = Settings::recover(root);
+        assert_eq!(recovered.memory_gb, 6);
+        assert!(warning.unwrap().contains("резервная"));
+    }
+
+    #[test]
+    fn refusing_a_bad_save_does_not_change_active_preferences() {
+        let root = tempfile::tempdir().unwrap();
+        let mut settings = Settings::default();
+        settings.save(root.path()).unwrap();
+        settings.memory_gb = 0;
+        assert!(settings.save(root.path()).is_err());
+        assert_eq!(Settings::load(root.path()).unwrap().memory_gb, 4);
+        settings.memory_gb = 5;
+        fs::remove_file(root.path().join(BACKUP)).unwrap();
+        fs::create_dir(root.path().join(BACKUP)).unwrap();
+        assert!(settings.save(root.path()).is_err());
+        assert_eq!(Settings::load(root.path()).unwrap().memory_gb, 4);
+    }
 
     #[test]
     fn build_id_applies_to_fresh_and_existing_installations_without_becoming_an_override() {

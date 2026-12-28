@@ -1,4 +1,5 @@
 use crate::download::{self, File, Source, hash_ok, relative};
+use crate::storage::{folder, regular, replace};
 use anyhow::{Context, Result, ensure};
 use reqwest::Client;
 use serde::Deserialize;
@@ -33,9 +34,61 @@ pub fn supported_id(id: &str) -> bool {
 }
 
 impl Release {
-    fn supported(&self) -> bool {
+    pub fn supported(&self) -> bool {
         self.kind == "release" && hash_ok(&self.sha1) && supported_id(&self.id)
     }
+}
+
+// A local listing can populate the picker, never supply a URL, a digest
+// or any arguments for launching a process. Only Mojang can supply a plan.
+const SNAPSHOT: &str = "releases.json";
+
+pub fn remember(root: &Path, releases: &[Release]) -> Result<()> {
+    if !folder(root, false)? {
+        return Ok(());
+    }
+    let cache = root.join("cache");
+    folder(&cache, true)?;
+    let rows: Vec<_> = releases
+        .iter()
+        .filter(|r| r.supported())
+        .map(|r| (&r.id, &r.released))
+        .collect();
+    ensure!(!rows.is_empty(), "Пустой каталог");
+    replace(&cache, SNAPSHOT, &serde_json::to_vec(&rows)?)
+}
+
+pub fn saved_releases(root: &Path) -> Result<Vec<Release>> {
+    let cache = root.join("cache");
+    let path = cache.join(SNAPSHOT);
+    if !folder(root, false)? || !folder(&cache, false)? || regular(&path)?.is_none() {
+        return Ok(vec![]);
+    }
+    use std::io::Read;
+    let mut raw = vec![];
+    std::fs::File::open(path)?
+        .take(128 * 1024 + 1)
+        .read_to_end(&mut raw)?;
+    ensure!(raw.len() <= 128 * 1024, "Копия каталога слишком большая");
+    let rows: Vec<(String, String)> = serde_json::from_slice(&raw)?;
+    let mut seen = HashSet::new();
+    Ok(rows
+        .into_iter()
+        .filter(|(id, date)| {
+            id.len() <= 24
+                && supported_id(id)
+                && date.len() <= 40
+                && chrono::DateTime::parse_from_rfc3339(date).is_ok()
+                && seen.insert(id.clone())
+        })
+        .map(|(id, released)| Release {
+            id,
+            released,
+            kind: "cached".into(),
+            url: String::new(),
+            sha1: String::new(),
+        })
+        .collect())
 }
 
 impl std::fmt::Display for Release {

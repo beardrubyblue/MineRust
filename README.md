@@ -41,6 +41,7 @@ The **Версии** (Versions) tab lists vanilla releases in MineRust's own dat
 | Action | Result |
 | --- | --- |
 | **Установить** (Install) | Installs the selected release and checks Java without starting the game. Installation and repair require the same Microsoft sign-in and ownership checks as Play. |
+| **Продолжить** (Resume) | [Continues an interrupted installation](docs/resume.png) without starting the game. MineRust verifies existing files and downloads only missing or damaged files. |
 | **Выбрать** (Select) | Makes the release active on both the Versions and Play tabs. |
 | **Проверить** (Verify) | Checks the release, its shared files and the managed runtime against Mojang's manifests. If files are missing or damaged, select the release and use **Восстановить** (Repair). |
 | Folder icon | Opens that release's game directory, or its version directory before the first launch. |
@@ -81,20 +82,25 @@ Use only the public client ID. This desktop flow requires no client secret. Play
 
 ## Downloads and local files
 
-The [catalog](apps/launcher/src/catalog.rs) lists official releases from 1.19 onward. The MVP excludes snapshots, modpacks, and mod loaders.
+The [catalog](apps/launcher/src/catalog.rs) lists official releases from 1.19 onward. The MVP excludes snapshots, modpacks, and mod loaders. MineRust retries transient manifest failures up to twice. If a refresh fails, the current list stays available. After a restart without a connection, you can still select a release from the last saved list. Use **Повторить** (Retry) once the connection returns. The saved list contains only release numbers and dates. Installing, verifying, and playing require metadata from Mojang.
 
 The [downloader](apps/launcher/src/download.rs) checks each file's source, size, and manifest hash. It checks free space before downloading missing or damaged files. The progress bar tracks bytes transferred and shows how many files have passed verification. Cancelling keeps completed files. A retry starts each incomplete file from the beginning.
+
+If preferences are damaged, the launcher opens with the last valid backup or the defaults and skips automatic sign-in. Review **Настройки** and select **Сохранить** to confirm. Before replacing a damaged file, MineRust saves a separate copy of the original bytes. Files it cannot read safely are left in place.
 
 MineRust keeps its data under `%LOCALAPPDATA%\MineRust` and leaves existing launcher installations alone.
 
 | Path | Contents |
 | --- | --- |
 | `settings.toml` | Selected release, memory, Java path, and optional client ID override |
+| `settings.backup.toml` | Previous valid preferences, initialized on first save |
+| `settings.invalid-*.toml` | Damaged preferences preserved on recovery |
 | `runtime` | Java runtimes managed by MineRust |
 | `cache` | Shared assets, libraries, and logging configuration |
+| `cache\releases.json` | Last saved list of release IDs and dates |
 | `logs\launcher.log` | Local launcher events, with one rotated `launcher.previous.log` |
 | `versions\<id>\client.jar` | Official Java Edition client for that release |
-| `versions\<id>\.minerust-install.json` | Release ID, Java version and expected client size |
+| `versions\<id>\.minerust-install.json` | Release ID, Java version, expected client size, and a pending flag during installation |
 | `versions\<id>\.minerust.lock` | Per-release file lock, reusable after the process exits |
 | `versions\<id>\game` | Saves, settings, and logs for that release |
 

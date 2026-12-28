@@ -114,4 +114,24 @@ async fn render_previews() {
     let _ = app.update(Message::ToggleJournal);
     snapshot(&app, "journal");
     render(&app, &destination, "journal-small", 840, 540);
+
+    let plan = crate::installations::tests::plan(dir.path(), "1.21.1");
+    Lease::install(dir.path(), "1.21.1")
+        .unwrap()
+        .begin(&plan)
+        .unwrap();
+    let _ = app.update(Message::ToggleJournal);
+    let scan = app.update(Message::Go(Page::Library));
+    run_task(&mut app, scan).await;
+    snapshot(&app, "resume");
+    render(&app, &destination, "resume-small", 840, 540);
+    let mut offline = App::new(dir.path().into(), download::client().unwrap());
+    offline.prefs.client_id.clear();
+    let _ = offline.update(Message::Catalog(
+        offline.plan_id,
+        Err("Каталог Mojang недоступен".into()),
+    ));
+    let scan = offline.update(Message::Go(Page::Library));
+    run_task(&mut offline, scan).await;
+    render(&offline, &destination, "offline", 840, 540);
 }

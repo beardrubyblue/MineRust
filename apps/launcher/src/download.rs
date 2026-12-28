@@ -101,12 +101,52 @@ fn verify_digest(digest: Sha1, hash: &str) -> Result<()> {
 }
 
 pub async fn json<T: DeserializeOwned>(http: &Client, url: &str, hash: Option<&str>) -> Result<T> {
-    let mut res = http
-        .get(trusted(url)?)
-        .timeout(Duration::from_secs(30))
+    let url = trusted(url)?;
+    manifest(|| http.get(url.clone()), hash).await
+}
+
+// Bound the whole retry sequence. Never include a request URL or a response
+// body in the user-facing error. Bad sources, JSON and digests are terminal.
+async fn manifest<T: DeserializeOwned>(
+    request: impl Fn() -> RequestBuilder,
+    hash: Option<&str>,
+) -> Result<T> {
+    let bytes = tokio::time::timeout(Duration::from_secs(30), async {
+        for delay in [300, 900] {
+            match manifest_bytes(request()).await {
+                Err(e) if retryable(&e) => tokio::time::sleep(Duration::from_millis(delay)).await,
+                result => return result,
+            }
+        }
+        manifest_bytes(request()).await
+    })
+    .await
+    .context("Mojang не ответил за 30 секунд. Повторите попытку")?
+    .map_err(|error| {
+        if let Some(http) = error.downcast_ref::<reqwest::Error>() {
+            return match http.status() {
+                Some(status) => anyhow::anyhow!("Сервис Mojang вернул HTTP {}", status.as_u16()),
+                None => anyhow::anyhow!("Связь с Mojang прервалась. Проверьте подключение"),
+            };
+        }
+        error
+    })?;
+    if let Some(hash) = hash {
+        verify_digest(Sha1::new().chain_update(&bytes), hash)?;
+    }
+    serde_json::from_slice(&bytes).map_err(|_| anyhow::anyhow!("Не удалось прочитать ответ Mojang"))
+}
+
+async fn manifest_bytes(request: RequestBuilder) -> Result<Vec<u8>> {
+    let mut res = request
+        .timeout(Duration::from_secs(10))
         .send()
         .await?
         .error_for_status()?;
+    ensure!(
+        res.status().is_success(),
+        "Неожиданный ответ сервиса Mojang"
+    );
     let mut data = Vec::new();
     while let Some(bytes) = res.chunk().await? {
         ensure!(
@@ -115,10 +155,7 @@ pub async fn json<T: DeserializeOwned>(http: &Client, url: &str, hash: Option<&s
         );
         data.extend_from_slice(&bytes);
     }
-    if let Some(hash) = hash {
-        verify_digest(Sha1::new().chain_update(&data), hash)?;
-    }
-    serde_json::from_slice(&data).context("Не удалось прочитать ответ Mojang")
+    Ok(data)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -484,14 +521,26 @@ pub async fn install_with_java(
     runtime_count: usize,
     progress: Progress,
     validate: impl Future<Output = Result<()>>,
+    checkpoint: impl Future<Output = Result<()>>,
 ) -> Result<()> {
-    if runtime_count == 0 {
+    ensure!(runtime_count <= files.len(), "Неверный план установки Java");
+    let probe = if runtime_count == 0 {
         progress.validating_java();
         validate.await?;
-        return install(http, root, files, progress).await;
-    }
-    ensure!(runtime_count <= files.len(), "Неверный план установки Java");
+        None
+    } else {
+        Some(validate)
+    };
     let queue = scan(root, files, &progress).await?;
+    queue.estimate.check_space()?;
+    if !queue.pending.is_empty() {
+        checkpoint
+            .await
+            .context("Не удалось сохранить состояние установки")?;
+    }
+    let Some(validate) = probe else {
+        return transfer(root, queue, &progress, |url| http.get(url)).await;
+    };
     transfer_in_order(
         root,
         queue,

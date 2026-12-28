@@ -92,6 +92,46 @@ async fn read_only_check_counts_corruption_and_reuses_verified_files() {
 }
 
 #[tokio::test]
+async fn checkpoint_precedes_downloads_and_is_skipped_when_all_files_are_valid() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let files = [sample(root, "client.jar")];
+    let http = mock_client();
+    let progress = Progress::default();
+    for managed in [0, 1] {
+        let error = install_with_java(
+            &http,
+            root,
+            &files,
+            managed,
+            progress.clone(),
+            async {
+                assert_eq!(managed, 0);
+                Ok(())
+            },
+            async { anyhow::bail!("stop before transfer") },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.root_cause().to_string(), "stop before transfer");
+        assert!(!files[0].path.exists());
+    }
+    fs::write(&files[0].path, b"abc").await.unwrap();
+    install_with_java(
+        &http,
+        root,
+        &files,
+        0,
+        progress.clone(),
+        async { Ok(()) },
+        async { panic!("no download should be marked as interrupted") },
+    )
+    .await
+    .unwrap();
+    assert_eq!(progress.snapshot(), Stage::Ready);
+}
+
+#[tokio::test]
 async fn insufficient_disk_space_stops_before_writing_or_connecting() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("До установки");
@@ -155,6 +195,54 @@ async fn responses(replies: &'static [Reply]) -> (String, tokio::task::JoinHandl
         }
     });
     (url, server)
+}
+
+#[tokio::test]
+async fn manifest_retries_truncation_and_stops_on_bad_integrity_or_invalid_json() {
+    let http = mock_client();
+    let (url, server) = responses(&[Send("1"), Send("123")]).await;
+    let n: u32 = manifest(|| http.get(&url), None).await.unwrap();
+    assert_eq!(n, 123);
+    server.await.unwrap();
+    for (body, digest, text) in [
+        ("bad", None, "прочитать ответ"),
+        (
+            "123",
+            Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+            "контрольная сумма",
+        ),
+    ] {
+        let (url, server) = match body {
+            "bad" => responses(&[Send("bad")]).await,
+            _ => responses(&[Send("123")]).await,
+        };
+        let calls = std::cell::Cell::new(0);
+        let err = manifest::<u32>(
+            || {
+                calls.set(calls.get() + 1);
+                http.get(&url)
+            },
+            digest,
+        )
+        .await
+        .unwrap_err();
+        server.await.unwrap();
+        assert!(err.to_string().contains(text));
+        assert_eq!(calls.get(), 1);
+    }
+}
+
+#[tokio::test]
+async fn manifest_retries_are_limited_and_do_not_leak_the_url() {
+    let (url, server) = responses(&[Send("1"), Send("2"), Send("3")]).await;
+    let http = mock_client();
+    let error = manifest::<u32>(|| http.get(format!("{url}/private-marker")), None)
+        .await
+        .unwrap_err();
+    server.await.unwrap();
+    let message = format!("{error:#}");
+    assert!(message.contains("прервалась"));
+    assert!(!message.contains("private-marker") && !message.contains(&url));
 }
 
 #[tokio::test]

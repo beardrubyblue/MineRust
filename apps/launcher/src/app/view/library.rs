@@ -8,7 +8,9 @@ impl App {
         if self.library.checking.as_ref() == Some(&entry.id) {
             return ("Проверяем…", GOLD);
         }
-        if let Some(check) = self.library.checks.get(&entry.id) {
+        if entry.state != State::Interrupted
+            && let Some(check) = self.library.checks.get(&entry.id)
+        {
             return if check.missing == 0 {
                 ("Проверена", OK)
             } else {
@@ -19,6 +21,7 @@ impl App {
             State::Installed => ("Установлена", OK),
             State::Unverified => ("Нужна проверка", GOLD),
             State::Incomplete => ("Нужно восстановить", GOLD),
+            State::Interrupted => ("Установка не завершена", GOLD),
         }
     }
 
@@ -36,6 +39,8 @@ impl App {
             (PLAY, "Игра запущена", Message::Play)
         } else if self.plan.is_none() && !self.loading {
             (RELOAD, "Повторить", Message::Reload)
+        } else if local.is_some_and(|e| e.state == State::Interrupted) {
+            (DOWNLOAD, "Продолжить", Message::InstallVersion)
         } else if ready {
             (PLAY, "Играть", Message::Play)
         } else if local.is_some() {
@@ -168,7 +173,8 @@ impl App {
         .padding([10, 14])
         .style(control)
         .on_press_maybe(
-            (idle && release.is_some()).then(|| Message::Library(Action::Check(entry.id.clone()))),
+            (idle && release.is_some_and(|r| r.supported()))
+                .then(|| Message::Library(Action::Check(entry.id.clone()))),
         );
         let tool = |symbol: &str, caption: &'static str, action: Action| {
             hint(

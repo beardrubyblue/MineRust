@@ -187,13 +187,8 @@ async fn install_and_verify_java() {
             .source
             .size
     );
-    download::install(&http, root.path(), runtime, Default::default())
-        .await
-        .unwrap();
-    game::check_java(&plan).await.unwrap();
-
-    // Reuse the verified JVM with a tiny synthetic file plan. No client,
-    // real profile, game download, or external game installation is involved.
+    // Resume a pending repair through the UI. Only the broken runtime file
+    // needs a GET. The synthetic client must pass verification from disk.
     let mut app = sample(root.path());
     let mut probe = sample_plan(root.path(), ID);
     probe.java = plan.java.clone();
@@ -208,8 +203,28 @@ async fn install_and_verify_java() {
     probe.version.main_class = "minerust.MissingTestClass".into();
     probe.version.arguments.jvm = vec![serde_json::json!("-version")];
     probe.version.arguments.game = vec![serde_json::json!("${auth_access_token}")];
+    Lease::install(root.path(), ID)
+        .unwrap()
+        .begin(&probe)
+        .unwrap();
     app.plan = Some(Arc::new(probe));
     app.prefs.memory_gb = 1;
+    let open = app.update(Message::Go(Page::Library));
+    drive(&mut app, open).await;
+    let [resume] = click_label(&app, Size::new(840., 540.), "Продолжить")
+        .try_into()
+        .unwrap();
+    let repair = app.update(resume);
+    drive(&mut app, repair).await;
+    assert!(app.error.is_none(), "{:?}", app.error);
+    assert!(app.job.is_none());
+    assert_eq!(
+        app.library.entries[0].state,
+        installations::State::Installed
+    );
+    assert!(!app.journal.report().contains("Процесс игры запущен"));
+    game::check_java(app.plan.as_ref().unwrap()).await.unwrap();
+    let _ = app.update(Message::Go(Page::Home));
     let play = app.update(Message::Play);
     drive(&mut app, play).await;
     assert!(app.job.is_none());

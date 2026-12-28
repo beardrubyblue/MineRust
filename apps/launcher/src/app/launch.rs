@@ -155,7 +155,8 @@ async fn prepare(
     }
     let dir = root.clone();
     let version = plan.version.id.clone();
-    let lease = tokio::task::spawn_blocking(move || Lease::install(&dir, &version)).await??;
+    let lease =
+        Arc::new(tokio::task::spawn_blocking(move || Lease::install(&dir, &version)).await??);
     download::install_with_java(
         &http,
         &root,
@@ -163,6 +164,11 @@ async fn prepare(
         plan.runtime_count,
         progress,
         async { Ok(game::check_java(&plan).await?) },
+        async {
+            let lease = lease.clone();
+            let plan = plan.clone();
+            tokio::task::spawn_blocking(move || lease.begin(&plan)).await?
+        },
     )
     .await?;
     let lease = tokio::task::spawn_blocking(move || {
@@ -170,5 +176,5 @@ async fn prepare(
         Ok::<_, anyhow::Error>(lease)
     })
     .await??;
-    Ok(Some(Arc::new(lease)))
+    Ok(Some(lease))
 }

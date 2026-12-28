@@ -1,11 +1,10 @@
 //! Local MineRust installations. All paths are derived from a numeric release ID.
 //! The record is a completion hint, never a source of download URLs or launch arguments.
 use crate::catalog::{Plan, supported_id};
-use crate::storage::{folder, linked, regular};
+use crate::storage::{folder, linked, regular, replace};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, Metadata};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -21,6 +20,7 @@ pub enum State {
     Installed,
     Unverified,
     Incomplete,
+    Interrupted,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,6 +42,8 @@ struct Record {
     id: String,
     client_bytes: u64,
     java: u32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pending: bool,
 }
 
 fn versions(root: &Path, create: bool) -> Result<Option<PathBuf>> {
@@ -73,6 +75,7 @@ fn read_entry(dir: &Path, id: String) -> Result<Option<Entry>> {
     let state = match (&record, &client) {
         // Java alone, a leftover game directory or a lock file is not an installation.
         (None, None) => return Ok(None),
+        (Some(record), _) if record.pending => State::Interrupted,
         (Some(record), Some(_)) if bytes != 0 && bytes == record.client_bytes => State::Installed,
         (None, Some(_)) if bytes != 0 => State::Unverified,
         _ => State::Incomplete,
@@ -159,7 +162,17 @@ impl Lease {
         Self::acquire(root, id, true)
     }
 
+    // Replace the same record atomically at both boundaries. An interrupted
+    // repair must never look complete just because client.jar already exists.
+    pub fn begin(&self, plan: &Plan) -> Result<()> {
+        self.write_record(plan, true)
+    }
+
     pub fn complete(&self, plan: &Plan) -> Result<()> {
+        self.write_record(plan, false)
+    }
+
+    fn write_record(&self, plan: &Plan, pending: bool) -> Result<()> {
         let client = self.dir.join(CLIENT);
         let source = &plan
             .files
@@ -173,21 +186,18 @@ impl Lease {
                 .is_some_and(|id| id == plan.version.id.as_str()),
             "Версия установки изменилась"
         );
-        let meta = regular(&client)?.context("Клиент не найден после установки")?;
-        ensure!(
-            meta.len() == source.size && source.size > 0,
-            "Размер клиента изменился"
-        );
+        ensure!(source.size > 0, "Неверный размер клиента");
+        if !pending {
+            let meta = regular(&client)?.context("Клиент не найден после установки")?;
+            ensure!(meta.len() == source.size, "Размер клиента изменился");
+        }
         let record = Record {
             id: plan.version.id.clone(),
             client_bytes: source.size,
             java: plan.version.java_version.major_version,
+            pending,
         };
-        let mut file = tempfile::NamedTempFile::new_in(&self.dir)?;
-        serde_json::to_writer(&mut file, &record)?;
-        file.flush()?;
-        file.persist(self.dir.join(RECORD))?;
-        Ok(())
+        replace(&self.dir, RECORD, &serde_json::to_vec(&record)?)
     }
 }
 

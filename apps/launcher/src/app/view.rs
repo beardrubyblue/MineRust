@@ -322,8 +322,16 @@ impl App {
                 }
             }
             _ if self.error.is_some() => (ERROR, self.error.clone().unwrap_or_default()),
+            _ if self.settings_warning.is_some() => {
+                (GOLD, self.settings_warning.unwrap_or_default().into())
+            }
             _ if self.loading => (GOLD, "Загружаем данные Mojang…".into()),
             _ if self.notice.is_some() => (OK, self.notice.clone().unwrap_or_default()),
+            _ if self.catalog_warning.is_some()
+                && matches!(self.page, Page::Home | Page::Library) =>
+            {
+                (GOLD, self.catalog_warning.clone().unwrap_or_default())
+            }
             _ if self.page == Page::Library => {
                 (OK, "Здесь показаны только установки MineRust".into())
             }
@@ -352,9 +360,9 @@ impl App {
             action("Отменить", Message::Cancel, false)
         } else if self.error.is_some() && self.job.is_none() && !self.journal_open {
             let mut buttons = row![].spacing(8).align_y(Center);
-            if self.plan.is_none()
+            if (self.plan.is_none() || self.catalog_warning.is_some())
                 && !self.loading
-                && matches!(self.page, Page::Home | Page::Library)
+                && (self.page == Page::Home || (self.page == Page::Library && self.plan.is_some()))
             {
                 buttons = buttons.push(action("Повторить", Message::Reload, false));
             } else if self.page != Page::Settings
@@ -370,6 +378,19 @@ impl App {
             buttons
                 .push(action("Журнал", Message::ToggleJournal, false))
                 .into()
+        } else if self.settings_warning.is_some()
+            && self.job.is_none()
+            && !self.journal_open
+            && matches!(self.page, Page::Home | Page::Library)
+        {
+            action("К настройкам", Message::Go(Page::Settings), false)
+        } else if self.catalog_warning.is_some()
+            && self.job.is_none()
+            && !self.loading
+            && !self.journal_open
+            && (self.page == Page::Home || (self.page == Page::Library && self.plan.is_some()))
+        {
+            action("Повторить", Message::Reload, false)
         } else if self.page == Page::Home && self.job.is_none() && !self.journal_open {
             let item = |ico: &str, title: &'static str, msg| {
                 button(
@@ -412,7 +433,10 @@ impl App {
                 .width(Fill)
                 .size(14)
                 .color(if color == ERROR { ERROR } else { MUTED });
-        let body: Ui = if color == ERROR {
+        let flexible = color == ERROR
+            || (self.job.is_none()
+                && (self.settings_warning.is_some() || self.catalog_warning.is_some()));
+        let body: Ui = if flexible {
             container(scrollable(status.wrapping(text::Wrapping::WordOrGlyph)).height(iced::Shrink))
                 .width(Fill)
                 .max_height(70)
@@ -424,7 +448,7 @@ impl App {
             bar,
             container(row![dot(color), body, right].spacing(10).align_y(Center))
                 .padding(Padding::new(0.).left(EDGE).right(EDGE - 9.).vertical(10))
-                .center_y(if color == ERROR {
+                .center_y(if flexible {
                     iced::Shrink
                 } else {
                     iced::Length::Fixed(54.)

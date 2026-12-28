@@ -55,7 +55,7 @@ fn report<T>(result: Result<T>) -> Response<T> {
 enum Message {
     Library(library::Action),
     Reload,
-    Catalog(Response<Vec<Release>>),
+    Catalog(u64, Response<Vec<Release>>),
     ToggleVersions,
     FilterVersions(String),
     MoveVersion(isize),
@@ -93,9 +93,12 @@ struct App {
     root: PathBuf,
     http: reqwest::Client,
     prefs: Settings,
+    settings_warning: Option<&'static str>,
     draft: Settings,
     account: Option<Arc<Account>>,
     releases: Vec<Release>,
+    catalog_warning: Option<String>,
+    fallback: Option<Arc<Plan>>,
     library: Library,
     journal: Journal,
     journal_open: bool,
@@ -122,12 +125,11 @@ pub fn run() -> Result<()> {
     let new = move || {
         let mut app = App::new(root.clone(), http.clone());
         app.journal.enable(&root);
-        if app.error.is_some() {
-            app.journal
-                .error("Не удалось прочитать настройки. Используются исходные значения.");
+        if let Some(message) = app.settings_warning {
+            app.journal.error(message);
         }
         let mut tasks = vec![app.load(), app.scan_library()];
-        if !app.prefs.client_id.is_empty() {
+        if app.settings_warning.is_none() && !app.prefs.client_id.is_empty() {
             tasks.push(app.sign_in(false, None));
         }
         (app, Task::batch(tasks))
@@ -155,17 +157,17 @@ pub fn run() -> Result<()> {
 
 impl App {
     fn new(root: PathBuf, http: reqwest::Client) -> Self {
-        let (prefs, error) = match Settings::load(&root) {
-            Ok(settings) => (settings, None),
-            Err(e) => (Settings::default(), Some(format!("Ошибка настроек — {e}"))),
-        };
+        let (prefs, settings_warning) = Settings::recover(&root);
+        let releases = catalog::saved_releases(&root).unwrap_or_default();
         Self {
             root,
             http,
             prefs: prefs.clone(),
             draft: prefs,
             account: None,
-            releases: vec![],
+            releases,
+            catalog_warning: None,
+            fallback: None,
             library: Library::default(),
             journal: Journal::default(),
             journal_open: false,
@@ -181,7 +183,8 @@ impl App {
             abort: None,
             progress: Progress::default(),
             notice: None,
-            error,
+            error: None,
+            settings_warning,
             launch_error: None,
             landscape: iced::widget::image::Handle::from_bytes(
                 include_bytes!("../assets/valley.png").as_slice(),
@@ -212,24 +215,40 @@ impl App {
 
     fn load(&mut self) -> Task<Message> {
         self.picker = None;
-        self.library.checks.clear();
-        self.releases.clear();
+        self.catalog_warning = None;
+        if self.plan.is_some() {
+            self.fallback = self.plan.take();
+        }
         self.loading = true;
-        self.plan = None;
         self.plan_id += 1;
+        let id = self.plan_id;
         let http = self.http.clone();
         Task::perform(
             async move { report(catalog::releases(&http).await) },
-            Message::Catalog,
+            move |result| Message::Catalog(id, result),
         )
+    }
+    fn catalog_failed(&mut self, reason: &str) {
+        self.loading = false;
+        self.plan = self.fallback.take();
+        let note = if self.plan.is_some() {
+            "Используем данные этого сеанса."
+        } else if self.releases.iter().any(|r| !r.supported()) {
+            "Список версий открыт из кэша. Для запуска обновите каталог."
+        } else {
+            "Проверьте сеть и повторите загрузку."
+        };
+        self.journal.error("Не удалось обновить данные Mojang");
+        self.catalog_warning = Some(format!("{reason}. {note}"));
     }
     fn selected(&self) -> Option<&Release> {
         self.releases.iter().find(|r| r.id == self.prefs.version)
     }
     fn prepare(&mut self) -> Task<Message> {
-        let Some(release) = self.selected().cloned() else {
+        let Some(release) = self.selected().filter(|r| r.supported()).cloned() else {
             return Task::none();
         };
+        self.catalog_warning = None;
         self.plan = None;
         self.loading = true;
         self.plan_id += 1;
@@ -297,7 +316,11 @@ impl App {
 
     fn inspect(&mut self, version: &str) -> Result<Task<Message>> {
         let plan = self.plan.clone().filter(|p| p.version.id == version);
-        let release = self.releases.iter().find(|r| r.id == version).cloned();
+        let release = self
+            .releases
+            .iter()
+            .find(|r| r.id == version && r.supported())
+            .cloned();
         if plan.is_none() && release.is_none() {
             anyhow::bail!("Для проверки файлов обновите каталог Mojang");
         }
@@ -411,15 +434,30 @@ impl App {
                 self.notice = None;
                 return Ok(self.load());
             }
-            Message::Catalog(result) => {
-                self.loading = false;
-                if result.is_err() {
-                    self.journal.error(
-                        "Каталог Mojang недоступен. Проверьте подключение и повторите загрузку.",
-                    );
+            Message::Catalog(id, result) if id == self.plan_id => {
+                let releases = match result {
+                    Ok(list) if !list.is_empty() => list,
+                    Ok(_) => {
+                        self.catalog_failed("Пустой каталог Mojang");
+                        return Ok(Task::none());
+                    }
+                    Err(reason) => {
+                        self.catalog_failed(&reason);
+                        return Ok(Task::none());
+                    }
+                };
+                if self.selected().is_none_or(|old| !releases.contains(old)) {
+                    self.fallback = None;
                 }
-                self.releases = result.map_err(anyhow::Error::msg)?;
-                anyhow::ensure!(!self.releases.is_empty(), "Нет поддерживаемых выпусков");
+                if self.releases != releases {
+                    self.library.checks.clear();
+                    if catalog::remember(&self.root, &releases).is_err() {
+                        self.journal.error(
+                            "Не удалось сохранить копию каталога. Список доступен в этом сеансе.",
+                        );
+                    }
+                }
+                self.releases = releases;
                 if self.selected().is_none() {
                     self.prefs.version = self.releases[0].id.clone();
                     self.draft.version = self.prefs.version.clone();
@@ -468,17 +506,22 @@ impl App {
                 self.notice = None;
                 let mut prefs = self.prefs.clone();
                 prefs.version = r.id;
-                prefs.save(&self.root)?;
+                if self.settings_warning.is_none() {
+                    prefs.save(&self.root)?;
+                }
                 self.prefs = prefs;
+                self.fallback = None;
                 return Ok(self.prepare());
             }
             Message::Prepared(id, result) if id == self.plan_id => {
                 self.loading = false;
-                if result.is_err() {
-                    self.journal
-                        .error("Не удалось получить описание версии и список файлов");
+                match result {
+                    Ok(plan) => {
+                        self.fallback = None;
+                        self.plan = Some(plan);
+                    }
+                    Err(reason) => self.catalog_failed(&reason),
                 }
-                self.plan = Some(result.map_err(anyhow::Error::msg)?);
             }
             Message::Go(page) => {
                 self.journal_open = false;
@@ -513,6 +556,7 @@ impl App {
                 let changed = self.prefs.client_id != self.draft.client_id;
                 let java = self.prefs.java_path != self.draft.java_path;
                 self.draft.save(&self.root)?;
+                self.settings_warning = None;
                 if changed {
                     self.account = None;
                     auth::logout(&self.prefs.client_id)?;
@@ -524,6 +568,7 @@ impl App {
                 self.notice = Some("Настройки сохранены".into());
                 let mut tasks = Vec::new();
                 if java {
+                    self.fallback = None;
                     self.library.checks.clear();
                     tasks.push(self.prepare());
                 }
@@ -624,7 +669,17 @@ impl App {
                     let previous = self.job.take();
                     self.journal.info("Операция отменена");
                     self.library.checking = None;
-                    self.notice = Some("Операция отменена".into());
+                    self.notice = Some(
+                        if matches!(
+                            previous,
+                            Some(Job::Download(Target::Play | Target::Install))
+                        ) {
+                            "Установка прервана. Уже загруженные файлы сохранены."
+                        } else {
+                            "Операция отменена"
+                        }
+                        .into(),
+                    );
                     if matches!(previous, Some(Job::Download(_))) {
                         self.library.checks.clear();
                         return Ok(self.scan_library());

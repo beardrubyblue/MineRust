@@ -4,6 +4,17 @@ use std::fs::{self, Metadata};
 use std::io::ErrorKind;
 use std::path::Path;
 
+pub fn replace(root: &Path, name: &str, data: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let path = root.join(name);
+    regular(&path)?;
+    let mut file = tempfile::NamedTempFile::new_in(root)?;
+    file.write_all(data)?;
+    file.as_file().sync_all()?;
+    file.persist(path)?;
+    Ok(())
+}
+
 pub fn linked(meta: &Metadata) -> bool {
     #[cfg(windows)]
     {
