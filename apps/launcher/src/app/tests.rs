@@ -145,32 +145,48 @@ async fn background_download_keeps_controls_across_tabs_but_locks_the_installati
     assert!(app.job.is_none() && app.error.is_none());
 }
 
-// Exercise the actual widget layout and event handler without opening a desktop window.
-fn click_label(app: &App, size: Size, label: &str) -> Vec<Message> {
-    struct FindLabel<'a>(&'a str, Option<Rectangle>);
+#[derive(Default)]
+struct Labels(Vec<(String, Rectangle)>);
 
-    impl widget::Operation for FindLabel<'_> {
-        fn traverse(&mut self, visit: &mut dyn FnMut(&mut dyn widget::Operation)) {
-            visit(self);
-        }
+impl Labels {
+    fn bounds(&self, label: &str) -> Rectangle {
+        self.0
+            .iter()
+            .find(|(text, _)| text == label)
+            .map(|(_, bounds)| *bounds)
+            .unwrap_or_else(|| panic!("Label missing from the view: {label}"))
+    }
+}
 
-        fn text(&mut self, _: Option<&widget::Id>, bounds: Rectangle, text: &str) {
-            if text == self.0 && self.1.is_none() {
-                self.1 = Some(bounds);
-            }
-        }
+impl widget::Operation for Labels {
+    fn traverse(&mut self, visit: &mut dyn FnMut(&mut dyn widget::Operation)) {
+        visit(self);
     }
 
+    fn text(&mut self, _: Option<&widget::Id>, bounds: Rectangle, text: &str) {
+        self.0.push((text.to_owned(), bounds));
+    }
+}
+
+fn layout<'a>(
+    app: &'a App,
+    size: Size,
+    renderer: &mut iced::Renderer,
+) -> (
+    UserInterface<'a, Message, iced::Theme, iced::Renderer>,
+    Labels,
+) {
+    let mut ui = UserInterface::build(app.view(), size, user_interface::Cache::new(), renderer);
+    let mut labels = Labels::default();
+    ui.operate(renderer, &mut labels);
+    (ui, labels)
+}
+
+// Exercise the actual widget layout and event handler without opening a desktop window.
+fn click_label(app: &App, size: Size, label: &str) -> Vec<Message> {
     let mut renderer = iced::Renderer::new(view::FONT, iced::Pixels(16.));
-    let mut ui = UserInterface::build(
-        app.view(),
-        size,
-        user_interface::Cache::new(),
-        &mut renderer,
-    );
-    let mut target = FindLabel(label, None);
-    ui.operate(&renderer, &mut target);
-    let bounds = target.1.expect("Label missing from the view");
+    let (mut ui, labels) = layout(app, size, &mut renderer);
+    let bounds = labels.bounds(label);
     assert!(bounds.width > 0. && bounds.height > 0.);
     assert!(bounds.x >= 0. && bounds.x + bounds.width <= size.width);
     assert!(bounds.y >= 0. && bounds.y + bounds.height <= size.height);
@@ -294,13 +310,15 @@ async fn run_task(app: &mut App, mut task: Task<Message>) {
 
 #[tokio::test]
 #[ignore = "Fetches Mojang manifests for a headless check of the launcher window"]
-async fn check_files_from_home_without_an_account() {
+async fn check_files_from_library_without_an_account() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("Тест лаунчера");
     let mut app = App::new(root.clone(), download::client().unwrap());
     app.prefs.client_id.clear();
     let label = "Проверить файлы";
     let small = Size::new(840., 540.);
+    let scan = app.update(Message::Go(Page::Library));
+    run_task(&mut app, scan).await;
     assert!(click_label(&app, small, label).is_empty());
     let load = app.load();
     run_task(&mut app, load).await;
@@ -326,6 +344,7 @@ async fn check_files_from_home_without_an_account() {
 
     // Two Play messages can be queued before iced redraws the button.
     // Leave the first login task unpolled so no browser or key store is opened.
+    let _ = app.update(Message::Go(Page::Home));
     app.prefs.client_id = "00000000-0000-4000-8000-000000000001".into();
     let [play] = click_label(&app, small, "Играть").try_into().unwrap();
     let login = app.update(play.clone());

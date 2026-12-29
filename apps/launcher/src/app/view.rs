@@ -272,18 +272,6 @@ impl App {
     }
 
     fn footer(&self) -> Ui<'_> {
-        // Avoid a permanent second footer below forms and secondary screens.
-        if self.page != Page::Home
-            && !self.journal_open
-            && self.job.is_none()
-            && self.error.is_none()
-            && self.settings_warning.is_none()
-            && self.notice.is_none()
-            && self.catalog_warning.is_none()
-            && !self.loading
-        {
-            return space().height(0).into();
-        }
         if let Some(Job::Download(target)) = self.job
             && let Some(info) = self.progress.transfer()
             && info.files > 0
@@ -337,28 +325,20 @@ impl App {
             _ if self.settings_warning.is_some() => {
                 (WARN, self.settings_warning.unwrap_or_default().into())
             }
-            _ if self.loading => (WARN, "Загружаем данные Mojang…".into()),
+            // Catalog loading is shown in place on the Play and Versions tabs.
+            _ if self.loading && !matches!(self.page, Page::Home | Page::Library) => {
+                (WARN, "Загружаем данные Mojang…".into())
+            }
             _ if self.notice.is_some() => (OK, self.notice.clone().unwrap_or_default()),
             _ if self.catalog_warning.is_some()
                 && matches!(self.page, Page::Home | Page::Library) =>
             {
                 (WARN, self.catalog_warning.clone().unwrap_or_default())
             }
-            _ if self.page == Page::Library => {
-                (OK, "Здесь показаны только установки MineRust".into())
+            _ if self.page == Page::Home && self.plan.is_none() && !self.loading => {
+                (WARN, "Обновите каталог версий".into())
             }
-            _ if self.plan.is_some() => {
-                let size = self.plan.as_ref().map_or(0, |p| p.size());
-                (
-                    OK,
-                    format!(
-                        "Каталог Mojang   ·   {}   ·   Всего {}",
-                        version_count(self.releases.len()),
-                        format_size(size)
-                    ),
-                )
-            }
-            _ => (MUTED, "Обновите каталог версий".into()),
+            _ => return space().height(0).into(),
         };
         let bar = progress_bar(0.0..=1., progress)
             .length(Fill)
@@ -368,16 +348,17 @@ impl App {
                 bar: ACCENT.into(),
                 border: Border::default(),
             });
+        // The Versions tab already offers retry in its install bar when no plan is available.
+        let retry_catalog = !self.loading
+            && (self.plan.is_none() || self.catalog_warning.is_some())
+            && (self.page == Page::Home || (self.page == Page::Library && self.plan.is_some()));
         let right: Ui = if self.abort.is_some() && (self.page != Page::Home || self.journal_open) {
             action("Отменить", Message::Cancel, false)
         } else if self.error.is_some() && self.job.is_none() && !self.journal_open {
             let mut buttons = row![].spacing(8).align_y(Center);
             if self.login.failed {
                 buttons = buttons.push(action("Войти заново", Message::Login, false));
-            } else if (self.plan.is_none() || self.catalog_warning.is_some())
-                && !self.loading
-                && (self.page == Page::Home || (self.page == Page::Library && self.plan.is_some()))
-            {
+            } else if retry_catalog {
                 buttons = buttons.push(action("Повторить", Message::Reload, false));
             } else if self.page != Page::Settings
                 && self.launch_error.is_some_and(|e| e.check_settings())
@@ -388,11 +369,11 @@ impl App {
                     Message::Go(Page::Settings)
                 };
                 buttons = buttons.push(action("К настройкам", open, false));
-            } else if self.plan.is_some()
+            } else if self.page == Page::Home
+                && self.plan.is_some()
                 && self.launch_error.is_some_and(|e| e.check_files())
-                && matches!(self.page, Page::Home | Page::Library)
             {
-                buttons = buttons.push(action("Проверить файлы", Message::Inspect, false));
+                buttons = buttons.push(action("К версиям", Message::Go(Page::Library), false));
             }
             buttons
                 .push(action("Журнал", Message::ToggleJournal, false))
@@ -403,47 +384,8 @@ impl App {
             && matches!(self.page, Page::Home | Page::Library)
         {
             action("К настройкам", Message::Go(Page::Settings), false)
-        } else if self.catalog_warning.is_some()
-            && self.job.is_none()
-            && !self.loading
-            && !self.journal_open
-            && (self.page == Page::Home || (self.page == Page::Library && self.plan.is_some()))
-        {
+        } else if retry_catalog && self.job.is_none() && !self.journal_open {
             action("Повторить", Message::Reload, false)
-        } else if self.page == Page::Home && self.job.is_none() && !self.journal_open {
-            let item = |ico: &str, title: &'static str, msg| {
-                button(
-                    row![icon(ico, 17.), text(title).size(14).font(MED)]
-                        .spacing(8)
-                        .align_y(Center),
-                )
-                .padding([7, 9])
-                .style(ghost)
-                .on_press_maybe(msg)
-            };
-            let retry = self.plan.is_none() && !self.loading;
-            let check = item(
-                SHIELD,
-                "Проверить файлы",
-                self.plan.as_ref().map(|_| Message::Inspect),
-            );
-            let refresh = item(
-                RELOAD,
-                if retry {
-                    "Повторить"
-                } else {
-                    "Обновить список"
-                },
-                (!self.loading).then_some(Message::Reload),
-            );
-            if retry {
-                refresh.into()
-            } else {
-                row![check, divider(16.), refresh]
-                    .spacing(8)
-                    .align_y(Center)
-                    .into()
-            }
         } else {
             space().into()
         };

@@ -49,6 +49,7 @@ async fn render_previews() {
     app.prefs.client_id.clear();
     app.draft = app.prefs.clone();
     let load = app.load();
+    render(&app, &destination, "loading", 840, 540);
     run_task(&mut app, load).await;
     let snapshot = |app: &App, name: &str| render(app, &destination, name, 1040, 654);
     app.memory = Memory {
@@ -89,6 +90,8 @@ async fn render_previews() {
     let _ = app.update(Message::FilterVersions("1.21".into()));
     snapshot(&app, "versions");
     let _ = app.update(Message::DismissVersions);
+    let scan = app.update(Message::Go(Page::Library));
+    run_task(&mut app, scan).await;
     let check = app.update(Message::Inspect);
     run_task(&mut app, check).await;
     render(&app, &destination, "checked", 840, 540);

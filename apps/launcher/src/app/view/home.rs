@@ -157,10 +157,29 @@ impl App {
                 ))
                 .into()
         };
-        container(column![field, list].spacing(9))
+        let refresh = button(
+            row![
+                icon(RELOAD, 14.),
+                text("Обновить каталог").size(13).font(MED)
+            ]
+            .spacing(7)
+            .align_y(Center),
+        )
+        .padding([7, 8])
+        .style(ghost)
+        .on_press_maybe((self.job.is_none() && !self.loading).then_some(Message::Reload));
+        let catalog = row![
+            text(format!("Mojang  ·  {}", version_count(self.releases.len())))
+                .size(13)
+                .color(MUTED),
+            space::horizontal(),
+            refresh
+        ]
+        .align_y(Center);
+        container(column![field, list, separator(), catalog].spacing(9))
             .padding(12)
             .width(314)
-            .height(5. * versions::ROW + 72.)
+            .height(5. * versions::ROW + 121.)
             .style(|_| container::Style {
                 background: Some(PANEL.into()),
                 border: border(LINE, 10.),
@@ -202,16 +221,19 @@ impl App {
             .into()
     }
 
-    fn resource(&self, symbol: &str, title: &'static str, value: String) -> Ui<'static> {
-        let details = column![label(title), text(value).size(16).font(MED).color(FG)].spacing(3);
-        button(row![icon(symbol, 18.), details].spacing(13).align_y(Center))
+    fn memory_button(&self) -> Ui<'static> {
+        let details = column![
+            label("Память"),
+            text(format!("{} ГБ", self.memory.limit(&self.prefs)))
+                .size(16)
+                .font(MED)
+                .color(FG)
+        ]
+        .spacing(3);
+        button(row![icon(MEMORY, 18.), details].spacing(13).align_y(Center))
             .style(ghost)
             .padding([7, 12])
-            .on_press_maybe(self.can_browse().then_some(if symbol == CUP {
-                Message::Section(Section::Java)
-            } else {
-                Message::Go(Page::Settings)
-            }))
+            .on_press_maybe(self.can_browse().then_some(Message::Go(Page::Settings)))
             .into()
     }
 
@@ -262,28 +284,18 @@ impl App {
             .width(Fill)
             .height(Fill)
             .clip(true);
-        let java = self
-            .plan
-            .as_ref()
-            .map(|plan| format!("Java {}", plan.version.java_version.major_version))
-            .unwrap_or_else(|| "—".into());
-        let controls = row![
+        let mut controls = row![
             self.version_button(),
-            space::horizontal(),
-            self.resource(CUP, "Среда Java", java),
-            space::horizontal(),
-            divider(28.),
-            space::horizontal(),
-            self.resource(
-                MEMORY,
-                "Память",
-                format!("{} ГБ", self.memory.limit(&self.prefs))
-            ),
-            space::horizontal(),
-            self.launch()
+            space().width(18),
+            self.memory_button(),
+            space::horizontal()
         ]
         .align_y(Center);
-        let bottom = container(controls)
+        if self.loading && self.job.is_none() {
+            controls =
+                controls.push(container(label("Получаем данные…")).padding(padding::right(18)));
+        }
+        let bottom = container(controls.push(self.launch()))
             .width(Fill)
             .padding(padding::horizontal(EDGE).vertical(18));
         self.with_picker(column![hero, bottom].height(Fill).into())

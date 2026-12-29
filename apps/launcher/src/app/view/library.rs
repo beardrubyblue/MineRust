@@ -3,6 +3,21 @@ use crate::app::library::Action;
 use crate::installations::{Entry, State};
 use iced::widget::column;
 
+fn check_files(message: Option<Message>, height: f32) -> Ui<'static> {
+    let label = row![
+        icon(SHIELD, 17.),
+        text("Проверить файлы").size(14).font(MED)
+    ]
+    .align_y(Center)
+    .spacing(7);
+    button(container(label).center_y(Fill))
+        .height(height)
+        .padding([0, 14])
+        .style(control)
+        .on_press_maybe(message)
+        .into()
+}
+
 impl App {
     fn installing_game(&self) -> bool {
         matches!(
@@ -98,14 +113,19 @@ impl App {
             .size(15)
             .into()
         };
-        let body = row![
+        let mut body = row![
             self.version_button(),
             space().width(25),
             info,
-            space::horizontal(),
-            action
+            space::horizontal()
         ]
         .align_y(Center);
+        // Installed releases already have a check button in their own row.
+        if local.is_none() {
+            let inspect = (enabled && self.plan.is_some()).then_some(Message::Inspect);
+            body = body.push(check_files(inspect, 44.)).push(space().width(10));
+        }
+        let body = body.push(action);
         column![
             separator(),
             container(body)
@@ -161,16 +181,10 @@ impl App {
                 .on_press_maybe(release.filter(|_| idle).cloned().map(Message::Select))
                 .into()
         };
-        let check = button(
-            row![icon(SHIELD, 17.), text("Проверить").size(14).font(MED)]
-                .align_y(Center)
-                .spacing(7),
-        )
-        .padding([8, 14])
-        .style(control)
-        .on_press_maybe(
+        let check = check_files(
             (idle && release.is_some_and(|r| r.supported()))
                 .then(|| Message::Library(Action::Check(entry.id.clone()))),
+            34.,
         );
         let tool = |symbol: &str, caption: &'static str, action: Action| {
             hint(

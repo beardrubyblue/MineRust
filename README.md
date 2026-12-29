@@ -39,14 +39,14 @@ On Windows x64, MineRust checks [GitHub Releases](https://github.com/beardrubybl
 
 [Preview the update prompt](docs/update.png) with a simulated release. On v0.1.0, complete the setup wizard once after restarting. From v0.1.1 onward, the [updater](apps/launcher/src/updates.rs) verifies the package, silently extracts and verifies the new launcher, then replaces it in place. The previous executable stays in `.minerust-rollback` beside the launcher. The [release guide](docs/updates.md) covers publishing, checks and recovery.
 
-On the **Игра** (Play) tab, open **Версия игры** (Game version) and type a release number. The current release appears first until you start typing. Use the arrow keys to navigate, Enter to select, or Esc to close the list. The launcher remembers your selection.
+On the **Игра** (Play) or **Версии** (Versions) tab, open **Версия игры** (Game version) and type a release number. The current release appears first until you start typing. Use the arrow keys to navigate, Enter to select, or Esc to close the list. The launcher remembers your selection. In v0.1.2, the [version picker](docs/version-picker.png) shows the release count and **Обновить каталог** (Refresh catalog) fetches the latest list from Mojang.
 
 ### Settings in the v0.1.2 development build
 
 Preview [automatic memory](docs/memory.png), the [Java manager](docs/java-manager.png) and [window behavior](docs/behavior.png) with sample data.
 
 - **Память** (Memory) shows physical memory, currently available memory and the Java heap limit. New profiles use an automatic limit of 1–8 GiB. MineRust recalculates it immediately before starting the game. Existing profiles keep their previous manual limit. Turn off automatic mode to set 1–16 GiB. Windows and Java also need memory outside the heap.
-- **Менеджер Java** (Java manager) opens directly from the Java tile on the home screen. Quick discovery checks Java environment variables, PATH, the JavaSoft registry, common installation folders and MineRust's own runtimes. If no compatible system Java is available, automatic mode uses the official Mojang runtime for the selected game.
+- Open **Настройки → Менеджер Java** (Settings → Java manager) to choose a runtime. Quick discovery checks Java environment variables, PATH, the JavaSoft registry, common installation folders and MineRust's own runtimes. If no compatible system Java is available, automatic mode uses the official Mojang runtime for the selected game.
 - **Поведение окна** (Window behavior) controls minimizing on game launch, restoring after exit, hiding the launcher in the Windows notification area on × and remembering the window position and size. With the tray option enabled, click its icon to reopen MineRust or right-click for **Выйти** (Quit). Quitting is disabled while the game runs.
 
 Select **Быстрый поиск** (Quick search) to refresh the system and MineRust locations. **Поиск на ПК** (Search this PC) checks common launcher folders first, then scans the remaining accessible local directories in parallel. You can select a result while the search is running or stop it and keep the results already found. Discovery works offline, requires no administrator privileges or background index, and never executes a candidate.
@@ -59,7 +59,7 @@ Expand **Java от Mojang** to install or repair Java 17, Java 21 or the runtime
 
 ### Check the game files
 
-Select **Проверить файлы** (Check files) on the home screen to see how many files are already valid, how much data is missing, and how much space is available. You can also run the check from the repository root.
+In v0.1.2, open **Версии** (Versions) and select **Проверить файлы** (Check files) beside the installed release or next to **Установить** (Install) for a new one. The result shows how many files are valid, how much data is missing and how much space is available. You can also run the check from the repository root.
 
 ```powershell
 cargo run --locked -p minerust-launcher -- plan 1.21.1
@@ -69,7 +69,7 @@ Both checks read Mojang's manifests over the network and verify the local cache 
 
 ## Manage installed releases
 
-The **Версии** (Versions) tab lists vanilla releases in MineRust's own data directory. It does not import, scan, or change installations managed by Prism or the official launcher. The local list is available even when Mojang's catalog is unreachable.
+The **Версии** (Versions) tab lists vanilla releases in MineRust's own data directory. It does not import, scan, or change installations managed by Prism or the official launcher. Use **Обновить список** (Refresh list) to rescan this directory, even when Mojang's catalog is unreachable.
 
 [Preview the Versions tab](docs/versions.png) with two simulated installations and one damaged client.
 
@@ -78,7 +78,7 @@ The **Версии** (Versions) tab lists vanilla releases in MineRust's own dat
 | **Установить** (Install) | Installs the selected release and checks Java without starting the game. Installation and repair require the same Microsoft sign-in and ownership checks as Play. |
 | **Продолжить** (Resume) | [Continues an interrupted installation](docs/resume.png) without starting the game. MineRust verifies existing files and downloads only missing or damaged files. |
 | **Выбрать** (Select) | Makes the release active on both the Versions and Play tabs. |
-| **Проверить** (Verify) | Checks the release, its shared files and the managed runtime against Mojang's manifests. If files are missing or damaged, select the release and use **Восстановить** (Repair). |
+| **Проверить файлы** (Check files) | Checks the release, its shared files and the managed runtime against Mojang's manifests. If files are missing or damaged, select the release and use **Восстановить** (Repair). |
 | Folder icon | Opens that release's game directory, or its version directory before the first launch. |
 | Trash icon | Asks for confirmation, then removes only the client JAR and installation record. Saves, screenshots, settings, shared libraries, assets and Java stay on disk. |
 
@@ -92,7 +92,7 @@ The [download panel](docs/download.png) shows bytes received, verified files, sp
 
 **Запуск…** (Starting) changes to **Игра запущена** (Game running) when Windows starts the game process. Reaching the main menu is a separate step inside Minecraft. Closing the launcher window during startup or play minimizes it and keeps the release locked. MineRust restores the window when the process exits if you used the close button.
 
-Open **Журнал событий** (Event log) using the terminal icon beside the folder in the header, or **Журнал** after a failure. The [example report](docs/journal.png) shows a simulated memory allocation error. For Java or memory problems, use **К настройкам** to change the runtime or memory limit. For missing libraries, use **Проверить файлы**.
+Open **Журнал событий** (Event log) using the terminal icon beside the folder in the header, or **Журнал** after a failure. The [example report](docs/journal.png) shows a simulated memory allocation error. For Java or memory problems, use **К настройкам** to change the runtime or memory limit. For missing libraries, select **К версиям** and then **Проверить файлы**.
 
 **Копировать** copies up to 100 recent events from this session. **Открыть файл** opens the local launcher log, which keeps one previous file and rotates at 128 KiB. If writing fails, the in-app report remains available. MineRust records predefined events, release and runtime versions, memory limits, exit codes and diagnostic categories. Raw console output, launch arguments and account details are excluded. Minecraft manages its own logs separately.
 

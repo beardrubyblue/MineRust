@@ -55,8 +55,10 @@ fn choosing_an_external_runtime_is_explicit_and_scoped_to_its_major() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = sample(dir.path());
     let size = Size::new(1040., 654.);
-    let [open] = click_label(&app, size, "Среда Java").try_into().unwrap();
-    let _ = app.update(open);
+    for label in ["Настройки", "Менеджер Java"] {
+        let [open] = click_label(&app, size, label).try_into().unwrap();
+        let _ = app.update(open);
+    }
     assert_eq!(app.section, Section::Java);
     app.runtimes.stop();
     let path = dir.path().join("PrismLauncher/java/bin/java.exe");
@@ -594,8 +596,8 @@ async fn install_and_verify_java() {
     let report = app.journal.report();
     assert!(report.contains("библиотек"), "{report}");
     assert!(matches!(
-        click_label(&app, Size::new(840., 540.), "Проверить файлы").as_slice(),
-        [Message::Inspect]
+        click_label(&app, Size::new(840., 540.), "К версиям").as_slice(),
+        [Message::Go(Page::Library)]
     ));
     assert!(!report.contains("test-access-marker") && !report.contains("MissingTestClass"));
     assert!(!report.contains(&*root.path().to_string_lossy()));

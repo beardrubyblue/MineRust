@@ -32,6 +32,66 @@ async fn open_library(app: &mut App) {
 }
 
 #[tokio::test]
+async fn home_keeps_maintenance_in_the_picker_and_versions_tab() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = sample(dir.path());
+    let size = Size::new(840., 540.);
+    let mut renderer = iced::Renderer::new(view::FONT, iced::Pixels(16.));
+    let (_, labels) = layout(&app, size, &mut renderer);
+    for label in [
+        "Среда Java",
+        "Mojang",
+        "Всего",
+        "Проверить файлы",
+        "Обновить список",
+        "Обновить каталог",
+    ] {
+        assert!(!labels.0.iter().any(|(s, _)| s.contains(label)), "{label}");
+    }
+    for page in [Page::Home, Page::Library] {
+        if page == Page::Library {
+            open_library(&mut app).await;
+            assert!(matches!(
+                click_label(&app, size, "Проверить файлы").as_slice(),
+                [Message::Inspect]
+            ));
+        }
+        let _ = click(&mut app, "Версия игры");
+        assert!(matches!(
+            click_label(&app, size, "Обновить каталог").as_slice(),
+            [Message::Reload]
+        ));
+        let _ = app.update(Message::DismissVersions);
+    }
+}
+
+#[test]
+fn refreshing_the_catalog_keeps_play_controls_in_place_and_offers_retry_on_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = sample(dir.path());
+    let size = Size::new(840., 540.);
+    let mut renderer = iced::Renderer::new(view::FONT, iced::Pixels(16.));
+    let (_, ready) = layout(&app, size, &mut renderer);
+    let _ = click(&mut app, "Версия игры");
+    let _ = click(&mut app, "Обновить каталог");
+    assert!(app.picker.is_none() && app.loading);
+    let (_, loading) = layout(&app, size, &mut renderer);
+    for label in ["Версия игры", "Память", "Играть"] {
+        assert_eq!(ready.bounds(label), loading.bounds(label));
+    }
+    assert!(click_label(&app, size, "Играть").is_empty());
+    let _ = app.update(Message::Catalog(app.plan_id, Err("Нет сети".into())));
+    assert!(matches!(
+        click_label(&app, size, "Повторить").as_slice(),
+        [Message::Reload]
+    ));
+    assert!(matches!(
+        click_label(&app, size, "Играть").as_slice(),
+        [Message::Play]
+    ));
+}
+
+#[tokio::test]
 async fn resume_in_the_library_requires_an_account_and_never_implicitly_plays() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -83,7 +143,7 @@ async fn checking_detects_same_size_corruption_without_modifying_game_files() {
     let jar = fixture(dir.path(), ID, 3).join("client.jar");
     fs::write(&jar, b"bad").unwrap();
     open_library(&mut app).await;
-    let check = click(&mut app, "Проверить");
+    let check = click(&mut app, "Проверить файлы");
     run_task(&mut app, check).await;
     assert_eq!(app.library.checks[ID].missing, 1);
     assert_eq!(fs::read(&jar).unwrap(), b"bad");
@@ -92,7 +152,7 @@ async fn checking_detects_same_size_corruption_without_modifying_game_files() {
         [Message::InstallVersion]
     ));
     fs::write(&jar, b"abc").unwrap();
-    let check = click(&mut app, "Проверить");
+    let check = click(&mut app, "Проверить файлы");
     run_task(&mut app, check).await;
     assert_eq!(app.library.checks[ID].missing, 0);
     assert!(matches!(
@@ -109,9 +169,9 @@ async fn repair_status_survives_navigation_until_the_client_changes() {
     let jar = fixture(dir.path(), ID, 3).join("client.jar");
     fs::write(&jar, b"bad").unwrap();
     open_library(&mut app).await;
-    let _ = click(&mut app, "Игра");
     let check = click(&mut app, "Проверить файлы");
     run_task(&mut app, check).await;
+    let _ = click(&mut app, "Игра");
     open_library(&mut app).await;
     assert_eq!(app.library.checks[ID].missing, 1);
     assert!(matches!(
