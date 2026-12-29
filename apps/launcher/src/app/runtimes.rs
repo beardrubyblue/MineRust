@@ -216,7 +216,7 @@ impl App {
             current.is_some() || reference.is_some(),
             "Для установки Java обновите каталог Mojang"
         );
-        self.progress = download::Progress::limited(self.prefs.download_mib);
+        self.progress = download::Progress::default();
         self.runtimes.installing = Some(major);
         self.journal.info("Проверка и установка Java от Mojang");
         let (http, root, progress) = (self.http.clone(), self.root.clone(), self.progress.clone());

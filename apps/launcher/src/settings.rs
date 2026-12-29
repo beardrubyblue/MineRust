@@ -57,7 +57,6 @@ pub struct Settings {
     pub java_major: Option<u32>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub java_paths: BTreeMap<String, String>,
-    pub download_mib: u32,
     pub minimize_on_launch: bool,
     pub restore_on_exit: bool,
     pub close_to_tray: bool,
@@ -75,7 +74,6 @@ impl Default for Settings {
             java_path: String::new(),
             java_major: None,
             java_paths: BTreeMap::new(),
-            download_mib: 0,
             minimize_on_launch: false,
             restore_on_exit: true,
             close_to_tray: false,
@@ -206,10 +204,6 @@ impl Settings {
         if let Some(major) = self.java_major.take() {
             self.bind_legacy_java(major);
         }
-        ensure!(
-            self.download_mib <= 1024,
-            "Лимит загрузки должен быть от 0 до 1024 МиБ/с"
-        );
         for key in self.java_paths.keys() {
             ensure!(
                 key.parse::<u32>()
@@ -303,7 +297,13 @@ mod tests {
         let migrated = std::fs::read_to_string(temp.path().join(FILE)).unwrap();
         assert!(migrated.contains("[java_paths]") && !migrated.contains("java_major"));
         assert_eq!(Settings::load(temp.path()).unwrap(), prefs);
-        assert!(Settings::parse(b"download_mib = 1025").is_err());
+    }
+
+    #[test]
+    fn preview_download_preference_is_ignored_and_dropped_on_save() {
+        let prefs = Settings::parse(b"memory_gb = 6\ndownload_mib = 1\n").unwrap();
+        assert_eq!(prefs.memory_gb, 6);
+        assert!(!toml::to_string(&prefs).unwrap().contains("download_mib"));
     }
     use std::fs;
 

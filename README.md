@@ -43,9 +43,9 @@ On the **Игра** (Play) or **Версии** (Versions) tab, open **Верси
 
 ### Launcher settings
 
-The [v0.1.3 development build](docs/releases/v0.1.3.md) adds separate Java paths, a launch readiness report and resumable file downloads. The [v0.1.2 release](docs/releases/v0.1.2.md) includes automatic memory, Java discovery and window preferences.
+The [v0.1.3 development build](docs/releases/v0.1.3.md) adds separate Java paths, background checks and resumable file downloads. The [v0.1.2 release](docs/releases/v0.1.2.md) includes automatic memory, Java discovery and window preferences.
 
-Preview [automatic memory](docs/memory.png), the [Java manager](docs/java-manager.png), [download settings](docs/download-settings.png) and [window behavior](docs/behavior.png) with sample data.
+Preview [automatic memory](docs/memory.png), the [Java manager](docs/java-manager.png) and [window behavior](docs/behavior.png) with sample data.
 
 - **Память** (Memory) shows physical memory, currently available memory and the Java heap limit. New profiles use an automatic limit of 1–8 GiB. MineRust recalculates it immediately before starting the game. Existing profiles keep their previous manual limit. Turn off automatic mode to set 1–16 GiB. Windows and Java also need memory outside the heap.
 - Open **Настройки → Менеджер Java** (Settings → Java manager) to choose a runtime. Quick discovery checks Java environment variables, PATH, the JavaSoft registry, common installation folders and MineRust's own runtimes. If no compatible system Java is available, automatic mode uses the official Mojang runtime for the selected game.
@@ -59,9 +59,9 @@ In v0.1.3, select a Java major such as **Java 17** or **Java 21**, then choose *
 
 Expand **Java от Mojang** to install or repair Java 17, Java 21 or the runtime required by your selected release. These actions verify files in the MineRust runtime directory and leave the current game and Java selection unchanged.
 
-### Check launch readiness
+### Check game files
 
-Open **Версии** (Versions), select the desired release and click **Проверить файлы** (Check files). In v0.1.3 the [readiness report](docs/readiness.png) shows cache integrity, estimated downloads, free disk space, Java version and architecture, memory, Mojang catalog connectivity and local session state. You can open Java, memory or account settings from the report. The check reads Java metadata without executing it. A reachable catalog does not establish access to Minecraft Services or ownership of the game.
+Open **Версии** (Versions), select the desired release and click **Проверить файлы** (Check files). The list stays open and the status bar shows the result. In v0.1.3, the same check also records Java, memory, catalog connectivity and sign-in issues in **Журнал событий** (Event log). It reads Java metadata without executing the program.
 
 To check files and disk requirements from the repository root, run this command.
 
@@ -93,8 +93,6 @@ The local [installation record](apps/launcher/src/installations.rs) tracks compl
 MineRust checks the selected Java executable before downloading the client. Only runtimes managed by MineRust are installed or repaired. The download counter covers both Java and the game when a runtime download is required.
 
 The [download panel](docs/download.png) shows bytes received, verified files, speed and estimated time remaining. You can switch between **Игра**, **Версии** and **Настройки** during installation. Version and launch settings stay locked while files are in use. **Пауза** (Pause) suspends an active transfer. **Продолжить** (Resume) continues it.
-
-In v0.1.3, use **Настройки → Загрузки** (Settings → Downloads) to cap all concurrent game and Java transfers at a combined 1–1024 MiB/s. The default is unlimited. Launcher updates use a separate download.
 
 Transient network failures trigger automatic retries. Select **Повторить сейчас** (Retry now) to skip the wait. After closing MineRust, choose **Продолжить** under **Версии** for an interrupted game installation. MineRust keeps verified files and requests the remaining bytes of each incomplete file where supported. It restarts an individual file if the server declines the range or the resumed data fails verification. Empty and week-old partial files are cleaned up when a new transfer starts.
 

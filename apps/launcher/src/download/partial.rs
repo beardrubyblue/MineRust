@@ -161,18 +161,16 @@ pub(super) async fn fetch(
         }
         let mut written = offset;
         while let Some(chunk) = progress.gated(response.chunk()).await? {
-            for bytes in chunk.chunks(64 * 1024) {
-                if bytes.len() as u64 > src.size - written {
-                    drop(writer);
-                    fs::remove_file(&path).await?;
-                    bail!("Размер файла больше ожидаемого");
-                }
-                progress.throttle(bytes.len()).await;
-                writer.write_all(bytes).await?;
-                hash.update(bytes);
-                written += bytes.len() as u64;
-                attempt.record(bytes.len() as u64);
+            let size = chunk.len() as u64;
+            if size > src.size - written {
+                drop(writer);
+                fs::remove_file(&path).await?;
+                bail!("Размер файла больше ожидаемого");
             }
+            writer.write_all(&chunk).await?;
+            hash.update(&chunk);
+            written += size;
+            attempt.record(size);
         }
         writer.flush().await?;
         drop(writer);

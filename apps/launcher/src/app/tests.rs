@@ -69,7 +69,6 @@ fn file_check_supports_cancel_and_ignores_stale_results() {
     };
     let report = |files| readiness::Report {
         files,
-        major: 21,
         java: readiness::Java::Install,
         online: true,
     };
@@ -358,22 +357,11 @@ async fn check_files_from_library_without_an_account() {
         ));
         run_task(&mut app, check).await;
         assert!(app.job.is_none());
-        let report = app.library.report.as_ref().unwrap();
-        assert_eq!(report.files.missing, files);
-        assert_eq!(report.files.cached, 0);
-        assert!(click_label(&app, size, "Готовность к запуску").is_empty());
-        assert!(matches!(
-            click_label(&app, size, "Аккаунт").as_slice(),
-            [Message::Go(Page::Account)]
-        ));
-        assert!(matches!(
-            click_label(&app, size, "Память").as_slice(),
-            [Message::Go(Page::Settings)]
-        ));
-        assert!(matches!(
-            click_label(&app, size, "Менеджер Java").as_slice(),
-            [Message::Section(Section::Java)]
-        ));
+        let info = app.library.checks[&app.prefs.version];
+        assert_eq!((info.missing, info.cached), (files, 0));
+        let notice = app.notice.as_deref().unwrap();
+        assert!(notice.contains(&format!("0/{files}")));
+        assert!(click_label(&app, size, notice).is_empty());
         assert!(app.account.is_none());
         assert!(!root.exists());
     }

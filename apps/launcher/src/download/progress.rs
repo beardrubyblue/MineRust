@@ -115,13 +115,6 @@ pub struct Progress {
     paused: watch::Sender<bool>,
     retry: watch::Sender<()>,
     waiting: Arc<AtomicUsize>,
-    limiter: Option<Arc<Limiter>>,
-}
-
-#[derive(Debug)]
-struct Limiter {
-    bytes_per_second: u64,
-    next: Mutex<tokio::time::Instant>,
 }
 
 struct Waiting<'a>(&'a AtomicUsize);
@@ -138,38 +131,11 @@ impl Default for Progress {
             paused: watch::channel(false).0,
             retry: watch::channel(()).0,
             waiting: Arc::default(),
-            limiter: None,
         }
     }
 }
 
 impl Progress {
-    pub fn limited(mib: u32) -> Self {
-        Self {
-            limiter: (mib > 0).then(|| {
-                Arc::new(Limiter {
-                    bytes_per_second: u64::from(mib) << 20,
-                    next: Mutex::new(tokio::time::Instant::now()),
-                })
-            }),
-            ..Self::default()
-        }
-    }
-
-    // All workers, including the Java stage, share one bandwidth budget.
-    pub(super) async fn throttle(&self, bytes: usize) {
-        self.wait_until_running().await;
-        if let Some(limiter) = &self.limiter {
-            let deadline = {
-                let mut next = limiter.next.lock().unwrap();
-                *next = (*next).max(tokio::time::Instant::now())
-                    + Duration::from_secs_f64(bytes as f64 / limiter.bytes_per_second as f64);
-                *next
-            };
-            self.gated(tokio::time::sleep_until(deadline)).await;
-        }
-    }
-
     pub fn retrying(&self) -> bool {
         self.waiting.load(Ordering::Relaxed) != 0
     }
@@ -376,15 +342,6 @@ impl Drop for Attempt<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[tokio::test]
-    async fn concurrent_transfers_share_one_limit() {
-        let progress = Progress::limited(1);
-        let second = progress.clone();
-        let start = tokio::time::Instant::now();
-        tokio::join!(progress.throttle(65536), second.throttle(65536));
-        assert!(start.elapsed() >= Duration::from_millis(120));
-    }
 
     #[tokio::test]
     async fn retry_now_wakes_workers_without_overriding_pause() {

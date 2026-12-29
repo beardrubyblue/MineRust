@@ -38,7 +38,6 @@ enum Page {
 enum Section {
     Memory,
     Java,
-    Downloads,
     Window,
 }
 
@@ -98,7 +97,6 @@ enum Message {
     ToggleJavaDownloads,
     AutoJava,
     Memory(u32),
-    DownloadLimit(u32),
     Save(bool),
     Folder,
     ToggleJournal,
@@ -297,7 +295,6 @@ impl App {
     }
 
     fn load(&mut self) -> Task<Message> {
-        self.library.report = None;
         self.picker = None;
         self.catalog_warning = None;
         if self.plan.is_some() {
@@ -329,7 +326,6 @@ impl App {
         self.releases.iter().find(|r| r.id == self.prefs.version)
     }
     fn prepare(&mut self) -> Task<Message> {
-        self.library.report = None;
         let Some(release) = self.selected().filter(|r| r.supported()).cloned() else {
             return Task::none();
         };
@@ -352,7 +348,6 @@ impl App {
     }
 
     fn job(&mut self, job: Job, task: Task<Message>) -> Task<Message> {
-        self.library.report = None;
         self.picker = None;
         let (task, handle) = task.abortable();
         self.abort = Some(handle);
@@ -700,7 +695,6 @@ impl App {
             }
             Message::EditId(id) => self.draft.client_id = id,
             Message::RefreshMemory => self.memory = Memory::read(),
-            Message::DownloadLimit(n) if n <= 1024 => self.draft.download_mib = n,
             Message::Memory(n) => {
                 self.draft.auto_memory = false;
                 self.draft.memory_gb = n;
@@ -802,10 +796,8 @@ impl App {
                 }
                 let report = result.map_err(anyhow::Error::msg)?;
                 let info = report.files;
-                let show_report = self.page == Page::Library && self.prefs.version == version;
-                if show_report {
-                    self.memory = Memory::read();
-                    self.library.report = Some(report);
+                if self.prefs.version == version {
+                    self.log_readiness(&report);
                 }
                 self.library.checks.insert(version.clone(), info);
                 if info.check_space().is_err() {
@@ -818,9 +810,6 @@ impl App {
                         .success("Проверка завершена. Все файлы в порядке");
                 }
                 info.check_space()?;
-                if show_report {
-                    return Ok(Task::none());
-                }
                 self.notice = Some(if info.missing == 0 {
                     format!(
                         "{version}  ·  Все файлы проверены ({})  ·  Загрузка не нужна",

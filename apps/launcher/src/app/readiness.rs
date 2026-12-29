@@ -1,13 +1,13 @@
 //! A read-only snapshot. An inspection never executes Java or initiates sign-in.
-use super::{Plan, Progress, catalog, download};
+use super::{App, Memory, Plan, Progress, catalog, download};
 use crate::java::{Origin, Runtime};
 use anyhow::Result;
 use std::{path::Path, time::Duration};
 
 #[derive(Clone, Debug)]
 pub(super) enum Java {
-    Compatible(String),
-    Incompatible(String),
+    Compatible,
+    Incompatible,
     Install,
     Missing,
     Unknown,
@@ -21,11 +21,10 @@ impl Java {
         let Some(runtime) = Runtime::read(exe, Origin::External) else {
             return Self::Unknown;
         };
-        let label = format!("Java {} {}", runtime.version, runtime.arch);
         if runtime.compatible(Some(major)) {
-            Self::Compatible(label)
+            Self::Compatible
         } else {
-            Self::Incompatible(label)
+            Self::Incompatible
         }
     }
 }
@@ -34,8 +33,44 @@ impl Java {
 pub(super) struct Report {
     pub files: download::Estimate,
     pub java: Java,
-    pub major: u32,
     pub online: bool,
+}
+
+impl App {
+    // Keep file-check results in the existing status bar. Only the journal
+    // needs the launch diagnostics, and inspecting files never starts login.
+    pub(super) fn log_readiness(&mut self, report: &Report) {
+        match report.java {
+            Java::Compatible => (),
+            Java::Install => self.journal.info("Java установится вместе с игрой"),
+            Java::Missing => self
+                .journal
+                .error("Файл java.exe не найден. Проверьте путь в менеджере Java"),
+            Java::Unknown => self
+                .journal
+                .info("Не удалось определить версию Java. Проверьте её в менеджере Java"),
+            Java::Incompatible => self
+                .journal
+                .error("Версия или архитектура Java не подходит для выбранной игры"),
+        }
+        self.memory = Memory::read();
+        if let Some(message) = self.memory.warning(&self.prefs) {
+            self.journal.info(message);
+        }
+        if !report.online {
+            self.journal
+                .info("Каталог Mojang недоступен. Проверьте подключение");
+        }
+        match &self.account {
+            None => self
+                .journal
+                .info("Для установки и игры потребуется вход в Microsoft"),
+            Some(account) if account.needs_refresh() => self
+                .journal
+                .info("Перед запуском потребуется обновить сессию"),
+            Some(_) => (),
+        }
+    }
 }
 
 pub(super) async fn check(
@@ -63,7 +98,6 @@ pub(super) async fn check(
     Ok(Report {
         files,
         java,
-        major,
         online,
     })
 }
@@ -95,13 +129,8 @@ mod tests {
             "JAVA_VERSION=\"17.0.12\"\nOS_ARCH=\"amd64\"\n",
         )
         .unwrap();
-        assert!(
-            matches!(Java::inspect(exe.clone(), 17), Java::Compatible(s) if s == "Java 17.0.12 x64")
-        );
-        assert!(matches!(
-            Java::inspect(exe.clone(), 21),
-            Java::Incompatible(_)
-        ));
+        assert!(matches!(Java::inspect(exe.clone(), 17), Java::Compatible));
+        assert!(matches!(Java::inspect(exe.clone(), 21), Java::Incompatible));
         let legacy = format!("java_path = '{}'\n", exe.display());
         fs::write(root.join("settings.toml"), &legacy).unwrap();
         let prefs = Settings::load(root).unwrap();

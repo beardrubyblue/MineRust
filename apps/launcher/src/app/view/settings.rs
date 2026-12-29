@@ -99,61 +99,6 @@ impl App {
         container(rows).padding([16, 20]).style(panel).into()
     }
 
-    fn download_settings(&self) -> Ui<'_> {
-        let limit = self.draft.download_mib;
-        let mut choices = row![].spacing(7);
-        for n in [0, 1, 5, 10, 25, 50, 100] {
-            let label = if n == 0 {
-                "Без лимита".into()
-            } else {
-                n.to_string()
-            };
-            choices = choices.push(
-                button(text(label).size(14).font(MED))
-                    .padding([7, 13])
-                    .style(if limit == n { primary } else { control })
-                    .on_press_maybe(self.job.is_none().then_some(Message::DownloadLimit(n))),
-            );
-        }
-        let value = if limit == 0 {
-            String::new()
-        } else {
-            limit.to_string()
-        };
-        let speed = row![
-            column![
-                text("Скорость загрузки").size(16).font(MED),
-                text("Общий лимит для файлов игры и Java")
-                    .color(MUTED)
-                    .size(14)
-            ]
-            .spacing(4),
-            space::horizontal(),
-            text_input("∞", &value)
-                .style(input)
-                .size(15)
-                .width(78)
-                .padding([8, 12])
-                .on_input_maybe(self.job.is_none().then_some(move |s: String| {
-                    if s.is_empty() {
-                        Message::DownloadLimit(0)
-                    } else {
-                        Message::DownloadLimit(s.parse().unwrap_or(limit))
-                    }
-                })),
-            text("МиБ/с").color(MUTED).size(14)
-        ]
-        .spacing(10)
-        .align_y(Center);
-        container(column![
-            speed,choices,
-            label("Можно ввести от 1 до 1024 МиБ/с. Пустое поле снимает ограничение."),
-            separator(),
-            text("При обрыве связи").size(15).font(MED),
-            text("MineRust повторит запрос автоматически. Если закрыть лаунчер, установку игры можно продолжить во вкладке «Версии».").size(14).color(MUTED)
-        ].spacing(12)).padding([16,20]).style(panel).width(Fill).into()
-    }
-
     fn memory(&self) -> Ui<'_> {
         let n = self.draft.memory_gb;
         let step = |icon_name: &str, caption: &'static str, value: u32| {
@@ -289,7 +234,6 @@ impl App {
             row![
                 self.settings_tab(Section::Memory, MEMORY, "Память"),
                 self.settings_tab(Section::Java, CUP, "Менеджер Java"),
-                self.settings_tab(Section::Downloads, TRANSFER, "Загрузки"),
                 self.settings_tab(Section::Window, SETTINGS, "Поведение окна"),
             ]
             .align_y(Center)
@@ -304,7 +248,6 @@ impl App {
         let form = match self.section {
             Section::Memory => self.memory(),
             Section::Java => self.java_settings(),
-            Section::Downloads => self.download_settings(),
             Section::Window => self.window_settings(),
         };
         let account = button(

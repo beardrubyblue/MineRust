@@ -121,7 +121,7 @@ impl App {
         ]
         .align_y(Center);
         // Installed releases already have a check button in their own row.
-        if local.is_none() || self.library.report.is_some() {
+        if local.is_none() {
             let inspect = (enabled && self.plan.is_some()).then_some(Message::Inspect);
             body = body.push(check_files(inspect, 44.)).push(space().width(10));
         }
@@ -274,13 +274,6 @@ impl App {
     pub(super) fn library_view(&self) -> Ui<'_> {
         if let Some(entry) = &self.library.confirm {
             return self.confirm_remove(entry);
-        }
-        if let Some(report) = &self.library.report {
-            return self.with_picker(
-                column![self.install_strip(), self.readiness_view(report)]
-                    .height(Fill)
-                    .into(),
-            );
         }
         let refresh = button(
             row![

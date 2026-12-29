@@ -37,56 +37,58 @@ async fn open_library(app: &mut App) {
     assert!(app.library.error.is_none());
 }
 
-#[tokio::test]
-async fn download_limit_persists_only_after_save_and_can_be_cleared() {
+#[test]
+fn settings_show_only_memory_java_and_window_tabs() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = sample(dir.path());
-    for (preset, action, saved) in [
-        ("10", "Сохранить", 10),
-        ("50", "Отмена", 10),
-        ("Без лимита", "Сохранить", 0),
-    ] {
-        for label in ["Настройки", "Загрузки", preset, action] {
-            let _ = click(&mut app, label);
+    let _ = click(&mut app, "Настройки");
+    let mut renderer = iced::Renderer::new(view::FONT, iced::Pixels(16.));
+    for size in [Size::new(840., 540.), Size::new(1040., 654.)] {
+        let (_, labels) = layout(&app, size, &mut renderer);
+        for tab in ["Память", "Менеджер Java", "Поведение окна"] {
+            labels.bounds(tab);
         }
-        assert_eq!(app.prefs.download_mib, saved);
-        app = sample(dir.path());
-        assert_eq!(app.prefs.download_mib, saved);
+        assert!(
+            !labels
+                .text
+                .iter()
+                .any(|(s, _)| s == "Загрузки" || s == "Скорость загрузки")
+        );
     }
 }
 
 #[tokio::test]
-async fn readiness_reports_a_missing_runtime_and_keeps_actions_in_the_small_window() {
+async fn file_check_keeps_the_library_visible_and_logs_issues_in_place() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = sample(dir.path());
     open_library(&mut app).await;
     let check = click(&mut app, "Проверить файлы");
     run_task(&mut app, check).await;
-    let report = app.library.report.as_mut().unwrap();
-    assert!(!report.online);
-    assert!(matches!(report.java, readiness::Java::Missing));
-    report.files.available = 0;
-    assert!(report.files.check_space().is_err());
-    let size = Size::new(840., 540.);
-    assert!(matches!(
-        click_label(&app, size, "Аккаунт").as_slice(),
-        [Message::Go(Page::Account)]
-    ));
-    assert!(matches!(
-        click_label(&app, size, "Память").as_slice(),
-        [Message::Go(Page::Settings)]
-    ));
-    assert!(matches!(
-        click_label(&app, size, "Менеджер Java").as_slice(),
-        [Message::Section(Section::Java)]
-    ));
-    assert!(matches!(
-        click_label(&app, size, "Повторить").as_slice(),
-        [Message::Reload]
-    ));
-    let back = click(&mut app, "К списку версий");
-    run_task(&mut app, back).await;
-    assert!(app.library.report.is_none());
+    assert_eq!(app.page, Page::Library);
+    assert!(app.notice.as_ref().unwrap().contains("Скачать"));
+    let log = app.journal.report();
+    assert!(log.contains("java.exe не найден"));
+    assert!(log.contains("Каталог Mojang недоступен"));
+    assert!(log.contains("потребуется вход в Microsoft"));
+    let mut renderer = iced::Renderer::new(view::FONT, iced::Pixels(16.));
+    for size in [Size::new(840., 540.), Size::new(1040., 654.)] {
+        let (_, labels) = layout(&app, size, &mut renderer);
+        assert!(
+            !labels
+                .text
+                .iter()
+                .any(|(s, _)| s == "Готовность к запуску" || s == "К списку версий")
+        );
+        assert!(matches!(
+            click_label(&app, size, "Обновить список").as_slice(),
+            [Message::Library(LibraryAction::Refresh)]
+        ));
+        assert!(matches!(
+            click_label(&app, size, "Установить").as_slice(),
+            [Message::InstallVersion]
+        ));
+    }
+    assert!(app.account.is_none());
     assert!(!dir.path().join("runtime").exists());
 }
 
