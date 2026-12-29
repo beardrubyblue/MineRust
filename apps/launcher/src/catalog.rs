@@ -9,7 +9,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
-const VERSIONS: &str = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
+pub(crate) const VERSIONS: &str = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
 const RUNTIMES: &str = "https://piston-meta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json";
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]

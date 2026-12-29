@@ -4,6 +4,64 @@ use game::Failure;
 
 const ID: &str = "1.21.1";
 
+#[test]
+fn legacy_path_without_a_major_is_scoped_when_the_game_requirements_arrive() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = sample(dir.path());
+    let plan = app.plan.take().unwrap();
+    let legacy = dir
+        .path()
+        .join("missing/bin/java.exe")
+        .display()
+        .to_string();
+    app.prefs.java_path = legacy.clone();
+    app.draft = app.prefs.clone();
+    let _ = app.update(Message::Prepared(app.plan_id, Ok(plan)));
+    assert_eq!(app.prefs.java_for(21), legacy);
+    assert!(app.prefs.java_for(17).is_empty());
+    assert_eq!(app.draft, app.prefs);
+    app.draft.set_java(17, String::new());
+    assert_eq!(app.draft.java_for(21), legacy);
+}
+
+#[test]
+fn java_choices_survive_switching_restarts_and_resetting_only_one_major() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = sample(dir.path());
+    let path = |major| dir.path().join(format!("jdk-{major}/bin/java.exe"));
+    for major in [17, 21] {
+        std::fs::create_dir_all(path(major).parent().unwrap()).unwrap();
+        std::fs::write(path(major), b"test marker").unwrap();
+    }
+    let mut previous = Settings {
+        java_path: path(21).display().to_string(),
+        java_major: Some(21),
+        ..Settings::default()
+    };
+    previous.validate().unwrap();
+    app.prefs = previous.clone();
+    let _ = app.update(Message::Go(Page::Settings));
+    app.section = Section::Java;
+    let size = Size::new(840., 540.);
+    let [edit] = click_label(&app, size, "Java 17").try_into().unwrap();
+    let _ = app.update(edit);
+    let _ = app.update(Message::EditJava(path(17).display().to_string()));
+    assert_eq!(app.java_path(), path(17).to_string_lossy());
+    assert_eq!(app.prefs, previous);
+    let _ = app.update(Message::Save(false));
+    assert!(app.error.is_none(), "{:?}", app.error);
+    assert!(app.plan.is_some() && !app.loading);
+    let mut restored = Settings::load(dir.path()).unwrap();
+    assert_eq!(restored.java_for(21), path(21).to_string_lossy());
+    assert_eq!(restored.java_for(17), path(17).to_string_lossy());
+    assert!(restored.java_for(25).is_empty());
+    restored.set_java(17, String::new());
+    restored.save(dir.path()).unwrap();
+    let prefs = Settings::load(dir.path()).unwrap();
+    assert!(prefs.java_for(17).is_empty());
+    assert_eq!(prefs.java_for(21), path(21).to_string_lossy());
+}
+
 fn sample(root: &std::path::Path) -> App {
     let mut app = App::new(root.into(), download::client().unwrap());
     app.loading = false;

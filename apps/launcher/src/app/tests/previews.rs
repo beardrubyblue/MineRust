@@ -94,6 +94,12 @@ async fn render_previews() {
     run_task(&mut app, scan).await;
     let check = app.update(Message::Inspect);
     run_task(&mut app, check).await;
+    app.memory = Memory {
+        total: 16 << 30,
+        available: 9 << 30,
+    };
+    let report = app.library.report.as_mut().unwrap();
+    report.files.available = 128 << 30;
     render(&app, &destination, "checked", 840, 540);
     let _ = app.update(Message::Go(Page::Settings));
     // Keep host JDK paths and Windows account names out of screenshots.
@@ -114,6 +120,8 @@ async fn render_previews() {
     app.draft.memory_gb = 12;
     render(&app, &destination, "manual-memory", 840, 540);
     app.draft = app.prefs.clone();
+    app.section = Section::Downloads;
+    render(&app, &destination, "download-settings", 840, 540);
     app.section = Section::Window;
     render(&app, &destination, "behavior", 840, 540);
     app.section = Section::Java;

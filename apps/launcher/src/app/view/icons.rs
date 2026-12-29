@@ -1,5 +1,7 @@
 use super::{Ui, svg, window};
 
+pub(super) const TRANSFER: &str = r#"<path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/>"#;
+
 pub(super) const PAUSE: &str = r#"<path stroke-width="3.5" d="M8 5v14M16 5v14"/>"#;
 pub(super) const RESUME: &str = r#"<path d="M6 4v16l14-8Z"/>"#;
 

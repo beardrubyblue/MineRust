@@ -44,7 +44,7 @@ impl App {
             Target::Install => "Проверка и установка игры",
             Target::Play => "Подготовка к запуску",
         });
-        self.progress = Progress::default();
+        self.progress = Progress::limited(self.prefs.download_mib);
         let (http, root, progress) = (self.http.clone(), self.root.clone(), self.progress.clone());
         let id = self.job_id + 1;
         self.job(

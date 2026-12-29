@@ -1,6 +1,7 @@
 mod launch;
 mod library;
 mod login;
+mod readiness;
 mod runtimes;
 #[cfg(test)]
 mod tests;
@@ -37,6 +38,7 @@ enum Page {
 enum Section {
     Memory,
     Java,
+    Downloads,
     Window,
 }
 
@@ -91,10 +93,12 @@ enum Message {
     RefreshMemory,
     EditId(String),
     EditJava(String),
+    EditMajor(u32),
     ToggleJavaPath,
     ToggleJavaDownloads,
     AutoJava,
     Memory(u32),
+    DownloadLimit(u32),
     Save(bool),
     Folder,
     ToggleJournal,
@@ -112,7 +116,7 @@ enum Message {
     Play,
     Inspect,
     InstallVersion,
-    Inspected(u64, Response<download::Estimate>),
+    Inspected(u64, Response<readiness::Report>),
     InstallJava,
     ProbeJava,
     Probed(u64, Result<PathBuf, game::Failure>),
@@ -125,6 +129,7 @@ enum Message {
     ManagedJava(u64, Response<PathBuf>),
     Progress,
     Pause(u64, bool),
+    RetryDownload(u64),
     Cancel,
     Installed(u64, Result<Option<Arc<Lease>>, Arc<anyhow::Error>>),
     Spawned(u64),
@@ -292,6 +297,7 @@ impl App {
     }
 
     fn load(&mut self) -> Task<Message> {
+        self.library.report = None;
         self.picker = None;
         self.catalog_warning = None;
         if self.plan.is_some() {
@@ -323,6 +329,7 @@ impl App {
         self.releases.iter().find(|r| r.id == self.prefs.version)
     }
     fn prepare(&mut self) -> Task<Message> {
+        self.library.report = None;
         let Some(release) = self.selected().filter(|r| r.supported()).cloned() else {
             return Task::none();
         };
@@ -345,6 +352,7 @@ impl App {
     }
 
     fn job(&mut self, job: Job, task: Task<Message>) -> Task<Message> {
+        self.library.report = None;
         self.picker = None;
         let (task, handle) = task.abortable();
         self.abort = Some(handle);
@@ -387,7 +395,7 @@ impl App {
                                     Arc::new(catalog::prepare(&http, &root, &release, &java).await?)
                                 }
                             };
-                            download::inspect(&root, &plan.files, progress).await
+                            readiness::check(&http, &root, &plan, progress).await
                         }
                         .await,
                     )
@@ -447,6 +455,7 @@ impl App {
                 &message,
                 Message::Cancel
                     | Message::Pause(..)
+                    | Message::RetryDownload(_)
                     | Message::CloseRequested(_)
                     | Message::ToggleJournal
                     | Message::CopyJournal
@@ -500,16 +509,29 @@ impl App {
                     ));
                 }
             }
+            Message::EditMajor(major) => {
+                if self.editing_java() == Some(major) {
+                    return Ok(Task::none());
+                }
+                self.runtimes.major = Some(major);
+                self.runtimes.edit_path = false;
+                self.notice = None;
+                self.error = None;
+            }
             Message::AutoJava => {
-                self.draft.java_path.clear();
-                self.draft.java_major = None;
+                if let Some(major) = self.editing_java() {
+                    self.draft.set_java(major, String::new());
+                } else {
+                    self.draft.java_path.clear();
+                }
                 self.runtimes.edit_path = false;
                 self.error = None;
                 self.notice = None;
             }
             Message::EditJava(path) => {
-                self.draft.java_path = path;
-                self.draft.java_major = None;
+                if let Some(major) = self.editing_java() {
+                    self.draft.set_java(major, path);
+                }
             }
             Message::CloseRequested(id) => {
                 #[cfg(windows)]
@@ -648,6 +670,11 @@ impl App {
                 match result {
                     Ok(plan) => {
                         self.fallback = None;
+                        // Keep a missing legacy executable editable for its
+                        // original release without applying it to every JDK.
+                        let major = plan.version.java_version.major_version;
+                        self.prefs.bind_legacy_java(major);
+                        self.draft.bind_legacy_java(major);
                         self.plan = Some(plan);
                     }
                     Err(reason) => self.catalog_failed(&reason),
@@ -660,6 +687,7 @@ impl App {
                 self.draft = self.prefs.clone();
                 self.page = page;
                 if page == Page::Settings {
+                    self.runtimes.major = None;
                     self.memory = Memory::read();
                     self.section = Section::Memory;
                     self.runtimes.edit_path = false;
@@ -672,6 +700,7 @@ impl App {
             }
             Message::EditId(id) => self.draft.client_id = id,
             Message::RefreshMemory => self.memory = Memory::read(),
+            Message::DownloadLimit(n) if n <= 1024 => self.draft.download_mib = n,
             Message::Memory(n) => {
                 self.draft.auto_memory = false;
                 self.draft.memory_gb = n;
@@ -685,13 +714,7 @@ impl App {
             },
             Message::Save(login) => {
                 self.draft.validate()?;
-                if self.draft.java_path != self.prefs.java_path && !self.draft.java_path.is_empty()
-                {
-                    anyhow::ensure!(
-                        std::path::Path::new(&self.draft.java_path).is_file(),
-                        "Файл java.exe не найден"
-                    );
-                }
+                self.draft.check_new_paths(&self.prefs)?;
                 if login {
                     anyhow::ensure!(
                         !self.draft.client_id.is_empty(),
@@ -700,6 +723,10 @@ impl App {
                 }
                 let changed = self.prefs.client_id != self.draft.client_id;
                 let java = !self.same_java();
+                let refresh_plan = java
+                    && self.required_java().is_none_or(|major| {
+                        self.prefs.java_for(major) != self.draft.java_for(major)
+                    });
                 self.draft.save(&self.root)?;
                 self.settings_warning = None;
                 if changed {
@@ -715,8 +742,10 @@ impl App {
                 self.notice = Some("Настройки сохранены".into());
                 let mut tasks = Vec::new();
                 if java {
-                    self.fallback = None;
                     self.library.checks.clear();
+                }
+                if refresh_plan {
+                    self.fallback = None;
                     tasks.push(self.prepare());
                 }
                 if login {
@@ -771,7 +800,13 @@ impl App {
                 if result.is_err() {
                     self.journal.error("Не удалось проверить файлы");
                 }
-                let info = result.map_err(anyhow::Error::msg)?;
+                let report = result.map_err(anyhow::Error::msg)?;
+                let info = report.files;
+                let show_report = self.page == Page::Library && self.prefs.version == version;
+                if show_report {
+                    self.memory = Memory::read();
+                    self.library.report = Some(report);
+                }
                 self.library.checks.insert(version.clone(), info);
                 if info.check_space().is_err() {
                     self.journal.error("Недостаточно места для установки");
@@ -783,6 +818,9 @@ impl App {
                         .success("Проверка завершена. Все файлы в порядке");
                 }
                 info.check_space()?;
+                if show_report {
+                    return Ok(Task::none());
+                }
                 self.notice = Some(if info.missing == 0 {
                     format!(
                         "{version}  ·  Все файлы проверены ({})  ·  Загрузка не нужна",
@@ -824,7 +862,9 @@ impl App {
             Message::RescanJava => {
                 let scan = self.scan_java(false);
                 if self.loading
-                    || !self.prefs.java_path.is_empty()
+                    || self
+                        .required_java()
+                        .is_some_and(|m| !self.prefs.java_for(m).is_empty())
                     || !self.selected().is_some_and(|r| r.supported())
                 {
                     return Ok(scan);
@@ -835,6 +875,11 @@ impl App {
                 self.notice = None;
                 self.fallback = self.plan.take();
                 return Ok(Task::batch([scan, self.prepare()]));
+            }
+            Message::RetryDownload(id)
+                if id == self.job_id && matches!(self.job, Some(Job::Download(_))) =>
+            {
+                self.progress.retry_now();
             }
             Message::Pause(id, paused)
                 if id == self.job_id && matches!(self.job, Some(Job::Download(_))) =>

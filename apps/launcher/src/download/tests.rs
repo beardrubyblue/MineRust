@@ -1,4 +1,5 @@
 use super::*;
+use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
 use tokio::time::{sleep, timeout};
 
@@ -165,17 +166,23 @@ fn mock_client() -> Client {
 }
 
 // The mock advertises three bytes even when we pause or cut the connection early.
+#[derive(Clone, Copy)]
 enum Reply {
     Send(&'static str),
     Stall(&'static str),
+    Raw(Option<&'static str>, &'static str),
 }
-use Reply::{Send, Stall};
+use Reply::{Raw, Send, Stall};
 
-async fn responses(replies: &'static [Reply]) -> (String, tokio::task::JoinHandle<()>) {
+const TAIL: &str = "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 2-2/3\r\nContent-Length: 1\r\nConnection: close\r\n\r\nc";
+const FULL: &str = "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nabc";
+
+async fn responses(replies: &[Reply]) -> (String, tokio::task::JoinHandle<()>) {
+    let replies = replies.to_vec();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move {
-        for reply in replies {
+        for reply in &replies {
             let (mut socket, _) = timeout(Duration::from_secs(10), listener.accept())
                 .await
                 .unwrap()
@@ -185,7 +192,18 @@ async fn responses(replies: &'static [Reply]) -> (String, tokio::task::JoinHandl
                 assert!(headers.len() < 8192);
                 assert!(socket.read_buf(&mut headers).await.unwrap() > 0);
             }
-            let (Send(body) | Stall(body)) = reply;
+            let body = match reply {
+                Raw(expected, raw) => {
+                    let headers = std::str::from_utf8(&headers).unwrap().to_ascii_lowercase();
+                    let range = headers
+                        .lines()
+                        .find_map(|line| line.strip_prefix("range: "));
+                    assert_eq!(range, *expected);
+                    socket.write_all(raw.as_bytes()).await.unwrap();
+                    continue;
+                }
+                Send(body) | Stall(body) => body,
+            };
             let response =
                 format!("HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\n{body}");
             socket.write_all(response.as_bytes()).await.unwrap();
@@ -330,7 +348,7 @@ async fn truncated_response_is_retried_without_counting_partial_bytes_twice() {
     server.await.unwrap();
     assert_eq!(progress.snapshot(), Stage::Ready);
     assert_eq!(fs::read(&files[1].path).await.unwrap(), b"abc");
-    assert_eq!(std::fs::read_dir(root).unwrap().count(), 2);
+    assert!(partial::inventory(root, false).unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -356,7 +374,7 @@ async fn repeated_disconnects_stop_after_three_attempts_and_leave_the_cache_inta
     assert!(message.contains("Проверьте подключение"));
     assert!(!message.contains(&url));
     assert_eq!(fs::read(&files[0].path).await.unwrap(), b"old");
-    assert_eq!(std::fs::read_dir(root).unwrap().count(), 1);
+    assert_eq!(partial::inventory(root, false).unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -402,11 +420,11 @@ async fn pause_between_body_chunks_resumes_without_a_second_request() {
     timeout(Duration::from_secs(5), job).await.unwrap().unwrap();
     assert_eq!(progress.snapshot(), Stage::Ready);
     assert_eq!(fs::read(&files[0].path).await.unwrap(), b"abc");
-    assert_eq!(std::fs::read_dir(root).unwrap().count(), 1);
+    assert!(partial::inventory(root, false).unwrap().is_empty());
 }
 
 #[tokio::test]
-async fn cancellation_rolls_back_partial_bytes_and_preserves_the_old_file() {
+async fn cancellation_preserves_the_old_file_and_resumes_after_restart() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let files = [sample(root, "first"), sample(root, "partial")];
@@ -441,10 +459,11 @@ async fn cancellation_rolls_back_partial_bytes_and_preserves_the_old_file() {
         }
     ));
     assert_eq!(fs::read(&files[1].path).await.unwrap(), b"bad");
-    assert_eq!(std::fs::read_dir(root).unwrap().count(), 2);
+    assert_eq!(partial::inventory(root, false).unwrap().len(), 1);
+    let progress = Progress::default();
     let next = scan(root, &files, &progress).await.unwrap();
-    assert_eq!(next.estimate.missing, 1);
-    let (url, server) = responses(&[Send("abc")]).await;
+    assert_eq!((next.estimate.missing, next.estimate.bytes), (1, 1));
+    let (url, server) = responses(&[Raw(Some("bytes=2-"), TAIL)]).await;
     transfer(root, next, &progress, |source| {
         assert_eq!(source.path(), "/partial");
         http.get(&url)
@@ -453,6 +472,84 @@ async fn cancellation_rolls_back_partial_bytes_and_preserves_the_old_file() {
     .unwrap();
     server.await.unwrap();
     assert_eq!(fs::read(&files[1].path).await.unwrap(), b"abc");
+    assert!(partial::inventory(root, false).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn graceful_eof_without_a_length_retries_only_the_missing_tail() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = [sample(dir.path(), "client.jar")];
+    let progress = Progress::default();
+    let queue = scan(dir.path(), &files, &progress).await.unwrap();
+    let (url, server) = responses(&[
+        Raw(None, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nab"),
+        Raw(Some("bytes=2-"), TAIL),
+    ])
+    .await;
+    let http = mock_client();
+    transfer(dir.path(), queue, &progress, |_| http.get(&url))
+        .await
+        .unwrap();
+    server.await.unwrap();
+    assert_eq!(fs::read(&files[0].path).await.unwrap(), b"abc");
+}
+
+#[tokio::test]
+async fn rejected_ranges_and_damaged_prefixes_fall_back_to_a_full_download() {
+    const REFUSED: &str = "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\n\r\n";
+    const WRONG: &str =
+        "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 1-1/3\r\nContent-Length: 1\r\n\r\nc";
+    const RANGE: Option<&str> = Some("bytes=2-");
+    for (prefix, replies) in [
+        ("ab", &[Raw(RANGE, FULL)][..]),
+        ("ab", &[Raw(RANGE, REFUSED), Raw(None, FULL)][..]),
+        ("ab", &[Raw(RANGE, WRONG), Raw(None, FULL)][..]),
+        ("zz", &[Raw(RANGE, TAIL), Raw(None, FULL)][..]),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let files = [sample(root, "client.jar")];
+        partial::inventory(root, true).unwrap();
+        let path = root.join("cache/partials").join(partial::name(&files[0]));
+        fs::write(&path, prefix).await.unwrap();
+        let progress = Progress::default();
+        let queue = scan(root, &files, &progress).await.unwrap();
+        assert_eq!(queue.estimate.bytes, 1);
+        let (url, server) = responses(replies).await;
+        let http = mock_client();
+        transfer(root, queue, &progress, |_| http.get(&url))
+            .await
+            .unwrap();
+        server.await.unwrap();
+        assert_eq!(fs::read(&files[0].path).await.unwrap(), b"abc");
+        assert!(!path.exists());
+    }
+}
+
+#[test]
+fn inspection_preserves_stale_parts_and_install_only_cleans_managed_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    partial::inventory(root, true).unwrap();
+    let cache = root.join("cache/partials");
+    let part = |file| cache.join(partial::name(&sample(root, file)));
+    let stale = part("old");
+    let empty = part("empty");
+    let fresh = part("current");
+    let foreign = cache.join("other.part");
+    std::fs::write(&fresh, "a").unwrap();
+    std::fs::write(&empty, "").unwrap();
+    for path in [&stale, &foreign] {
+        let file = std::fs::File::create(path).unwrap();
+        file.set_len(2).unwrap();
+        file.set_modified(std::time::SystemTime::now() - Duration::from_secs(8 * 86400))
+            .unwrap();
+    }
+    assert_eq!(partial::inventory(root, false).unwrap().len(), 1);
+    assert!(stale.exists() && empty.exists());
+    assert_eq!(partial::inventory(root, true).unwrap().len(), 1);
+    assert!(!stale.exists() && !empty.exists());
+    assert!(fresh.exists() && foreign.exists());
 }
 
 #[tokio::test]
@@ -461,6 +558,7 @@ async fn checksum_failure_does_not_replace_a_file_or_report_completion() {
     let file = sample(dir.path(), "broken");
     fs::write(&file.path, b"old").await.unwrap();
     let root = fs::canonicalize(dir.path()).await.unwrap();
+    partial::inventory(&root, true).unwrap();
     let progress = Progress::default();
     progress.set(Stage::Downloading {
         received: 0,

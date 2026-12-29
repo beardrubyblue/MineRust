@@ -25,7 +25,7 @@ pub struct Runtime {
 }
 
 impl Runtime {
-    pub(super) fn read(exe: PathBuf, origin: Origin) -> Option<Self> {
+    pub(crate) fn read(exe: PathBuf, origin: Origin) -> Option<Self> {
         let bin = exe.parent()?;
         let home = bin.parent()?;
         let arch = architecture(&exe)?;

@@ -1,4 +1,5 @@
 //! Verified Mojang downloads. No path or host supplied by a manifest is trusted implicitly.
+mod partial;
 mod progress;
 pub use progress::{Progress, Stage, Transfer};
 
@@ -11,10 +12,7 @@ use sha1::{Digest, Sha1};
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
-use tokio::{
-    fs,
-    io::{AsyncReadExt, AsyncWriteExt},
-};
+use tokio::{fs, io::AsyncReadExt};
 
 const PARALLEL: usize = 8;
 
@@ -202,6 +200,7 @@ struct Pending<'a> {
 struct Queue<'a> {
     pending: Vec<Pending<'a>>,
     estimate: Estimate,
+    saved: u64,
 }
 
 fn disk_space(root: &Path) -> Result<fs4::FsStats> {
@@ -220,7 +219,7 @@ fn estimate(pending: &[Pending<'_>], total: usize, available: u64, block: u64) -
     let block = block.max(1);
     for entry in pending {
         let size = entry.file.source.size;
-        // A replacement is written next to the old file before it is renamed.
+        // Reserve room for a verified replacement while the old file is still in use.
         let allocated = size
             .checked_next_multiple_of(block)
             .context("Неверный размер файла")?;
@@ -269,20 +268,42 @@ async fn scan<'a>(root: &Path, files: &'a [File], progress: &Progress) -> Result
         }
     }
     let dir = root.to_path_buf();
-    let stats = tokio::task::spawn_blocking(move || disk_space(&dir))
-        .await?
-        .context("Не удалось определить свободное место на диске")?;
-    let estimate = estimate(
+    let (stats, parts) = tokio::task::spawn_blocking(move || {
+        Ok::<_, anyhow::Error>((disk_space(&dir)?, partial::inventory(&dir, false)?))
+    })
+    .await?
+    .context("Не удалось проверить диск и кэш загрузок")?;
+    let mut estimate = estimate(
         &pending,
         files.len(),
         stats.available_space(),
         stats.allocation_granularity(),
     )?;
-    Ok(Queue { pending, estimate })
+    // Reserve room for a full replacement if the server doesn't honor Range.
+    let saved = pending.iter().map(|p| partial::saved(&parts, p.file)).sum();
+    estimate.bytes -= saved;
+    Ok(Queue {
+        pending,
+        estimate,
+        saved,
+    })
 }
 
 pub async fn inspect(root: &Path, files: &[File], progress: Progress) -> Result<Estimate> {
     Ok(scan(root, files, &progress).await?.estimate)
+}
+
+pub async fn inspect_plan(
+    root: &Path,
+    plan: &crate::catalog::Plan,
+    progress: Progress,
+) -> Result<(Estimate, bool)> {
+    let queue = scan(root, &plan.files, &progress).await?;
+    let needs_runtime = queue
+        .pending
+        .iter()
+        .any(|entry| entry.index < plan.runtime_count);
+    Ok((queue.estimate, needs_runtime))
 }
 
 impl File {
@@ -355,7 +376,6 @@ impl File {
     }
 
     async fn fetch(&self, request: RequestBuilder, base: &Path, progress: &Progress) -> Result<()> {
-        let src = &self.source;
         let dir = self.path.parent().context("Путь к файлу пуст")?;
         fs::create_dir_all(dir).await?;
         ensure!(
@@ -368,34 +388,17 @@ impl File {
         {
             bail!("Ожидался обычный файл")
         }
-        let mut attempt = progress.attempt();
-        let (temp, path) = tempfile::NamedTempFile::new_in(dir)?.into_parts();
-        let mut out = fs::File::from_std(temp);
-        let mut res = progress.gated(request.send()).await?.error_for_status()?;
-        ensure!(
-            res.status().is_success(),
-            "Источник вернул неожиданный статус"
-        );
-        let mut hash = Sha1::new();
-        let mut size = 0;
-        while let Some(chunk) = progress.gated(res.chunk()).await? {
-            size += chunk.len() as u64;
-            ensure!(size <= src.size, "Размер файла больше ожидаемого");
-            hash.update(&chunk);
-            out.write_all(&chunk).await?;
-            attempt.record(chunk.len() as u64);
-        }
-        ensure!(size == src.size, "Файл загружен не полностью");
-        verify_digest(hash, &src.sha1)?;
-        out.flush().await?;
-        drop(out);
-        path.persist(&self.path)?;
-        attempt.finish();
-        Ok(())
+        partial::fetch(self, request, base, progress).await
     }
 }
 
 fn retryable(err: &anyhow::Error) -> bool {
+    if err
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|e| e.kind() == ErrorKind::UnexpectedEof)
+    {
+        return true;
+    }
     err.downcast_ref::<reqwest::Error>().is_some_and(|e| {
         e.is_timeout()
             || e.is_connect()
@@ -428,6 +431,17 @@ fn install_error(error: anyhow::Error) -> anyhow::Error {
     error
 }
 
+fn retry_delay(err: &anyhow::Error, attempt: u32) -> Option<Duration> {
+    if !retryable(err) {
+        return None;
+    }
+    let offline = err
+        .downcast_ref::<reqwest::Error>()
+        .is_some_and(|e| e.is_connect() || e.is_timeout());
+    let retries = if offline { 9 } else { 2 };
+    (attempt < retries).then(|| Duration::from_secs((1u64 << attempt).min(15)))
+}
+
 async fn transfer_files(
     base: &Path,
     pending: Vec<Pending<'_>>,
@@ -436,20 +450,19 @@ async fn transfer_files(
 ) -> Result<()> {
     stream::iter(pending.into_iter().map(Ok::<_, anyhow::Error>))
         .try_for_each_concurrent(PARALLEL, |entry| async move {
-            for attempt in 0..=2 {
+            let mut attempt = 0;
+            loop {
                 progress.wait_until_running().await;
                 let query = request(entry.url.clone());
-                match entry.file.fetch(query, base, progress).await {
-                    Ok(()) => break,
-                    Err(err) if attempt < 2 && retryable(&err) => {
-                        tokio::time::sleep(Duration::from_secs(1 << attempt)).await;
-                    }
-                    Err(err) => {
-                        return Err(install_error(err)).with_context(|| entry.file.label());
-                    }
-                }
+                let Err(err) = entry.file.fetch(query, base, progress).await else {
+                    return Ok(());
+                };
+                let Some(delay) = retry_delay(&err, attempt) else {
+                    return Err(install_error(err)).with_context(|| entry.file.label());
+                };
+                progress.backoff(delay).await;
+                attempt += 1;
             }
-            Ok(())
         })
         .await
 }
@@ -470,11 +483,14 @@ async fn transfer_in_order(
         root.to_owned()
     } else {
         fs::create_dir_all(root).await?;
-        fs::canonicalize(root).await?
+        let base = fs::canonicalize(root).await?;
+        let dir = base.clone();
+        tokio::task::spawn_blocking(move || partial::inventory(&dir, true)).await??;
+        base
     };
     progress.set(Stage::Downloading {
         received: 0,
-        bytes: stats.bytes,
+        bytes: stats.bytes + queue.saved,
         finished: 0,
         files: stats.missing,
     });

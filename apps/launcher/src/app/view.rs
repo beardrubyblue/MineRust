@@ -3,6 +3,7 @@ mod icons;
 mod java;
 mod journal;
 mod library;
+mod readiness;
 mod settings;
 mod transfer;
 mod updates;

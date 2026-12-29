@@ -2,6 +2,7 @@ use crate::storage::{folder, regular, replace};
 use anyhow::{Context, Result, ensure};
 use directories::BaseDirs;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -49,8 +50,14 @@ pub struct Settings {
     // Files from v0.1.1 already contain a user-visible manual limit.
     #[serde(default)]
     pub auto_memory: bool,
+    // v0.1.2 stored a single path, sometimes without a known major.
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub java_path: String,
+    #[serde(skip_serializing)]
     pub java_major: Option<u32>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub java_paths: BTreeMap<String, String>,
+    pub download_mib: u32,
     pub minimize_on_launch: bool,
     pub restore_on_exit: bool,
     pub close_to_tray: bool,
@@ -67,6 +74,8 @@ impl Default for Settings {
             auto_memory: true,
             java_path: String::new(),
             java_major: None,
+            java_paths: BTreeMap::new(),
+            download_mib: 0,
             minimize_on_launch: false,
             restore_on_exit: true,
             close_to_tray: false,
@@ -84,14 +93,37 @@ pub fn data_root() -> Result<PathBuf> {
 }
 
 impl Settings {
-    // Older manually typed paths have no known major. Keep their original
-    // semantics until the user picks a specific runtime in the manager.
+    // A legacy path with no readable metadata stays available for correction.
     pub fn java_for(&self, major: u32) -> &str {
-        if self.java_major.is_none_or(|v| v == major) {
-            &self.java_path
-        } else {
-            ""
+        if let Some(path) = self.java_paths.get(&major.to_string()) {
+            return path;
         }
+        if self.java_major.is_some_and(|v| v != major) {
+            return "";
+        }
+        &self.java_path
+    }
+
+    pub fn set_java(&mut self, major: u32, path: String) {
+        self.java_path.clear();
+        self.java_major = None;
+        if path.is_empty() {
+            self.java_paths.remove(&major.to_string());
+        } else {
+            self.java_paths.insert(major.to_string(), path);
+        }
+    }
+
+    pub fn check_new_paths(&self, saved: &Self) -> Result<()> {
+        for (major, path) in &self.java_paths {
+            if saved.java_paths.get(major) != Some(path) {
+                ensure!(
+                    Path::new(path).is_file(),
+                    "Java {major} · файл java.exe не найден"
+                );
+            }
+        }
+        Ok(())
     }
 
     fn parse(bytes: &[u8]) -> Result<Self> {
@@ -101,7 +133,28 @@ impl Settings {
         let mut config: Self =
             toml::from_str(raw).map_err(|_| anyhow::anyhow!("Ошибка формата settings.toml"))?;
         config.validate()?;
+        // v0.1.2 allowed typing a path without a major. Only read an existing
+        // local runtime's metadata, never execute a binary during migration.
+        if !config.java_path.is_empty()
+            && !config.java_path.starts_with(r"\\")
+            && !config.java_path.starts_with("//")
+            && let Some(runtime) = crate::java::Runtime::read(
+                PathBuf::from(&config.java_path),
+                crate::java::Origin::External,
+            )
+        {
+            config.bind_legacy_java(runtime.major);
+        }
         Ok(config)
+    }
+
+    pub fn bind_legacy_java(&mut self, major: u32) {
+        if !self.java_path.is_empty() {
+            self.java_paths
+                .entry(major.to_string())
+                .or_insert_with(|| std::mem::take(&mut self.java_path));
+            self.java_path.clear();
+        }
     }
 
     fn defaults() -> Result<Self> {
@@ -150,9 +203,19 @@ impl Settings {
             self.version.len() <= 24 && crate::catalog::supported_id(&self.version),
             "Недопустимый номер версии"
         );
-        self.java_path = self.java_path.trim().trim_matches('"').to_owned();
-        if self.java_path.is_empty() {
-            self.java_major = None;
+        if let Some(major) = self.java_major.take() {
+            self.bind_legacy_java(major);
+        }
+        ensure!(
+            self.download_mib <= 1024,
+            "Лимит загрузки должен быть от 0 до 1024 МиБ/с"
+        );
+        for key in self.java_paths.keys() {
+            ensure!(
+                key.parse::<u32>()
+                    .is_ok_and(|v| v > 0 && v.to_string() == *key),
+                "Неверная версия в настройках Java"
+            );
         }
         let local = self.client_id.trim();
         let id = if local.is_empty() {
@@ -169,8 +232,16 @@ impl Settings {
             (1..=16).contains(&self.memory_gb),
             "Укажите от 1 до 16 ГБ оперативной памяти"
         );
-        if !self.java_path.is_empty() {
-            let path = Path::new(&self.java_path);
+        for value in self
+            .java_paths
+            .values_mut()
+            .chain(std::iter::once(&mut self.java_path))
+        {
+            *value = value.trim().trim_matches('"').to_owned();
+            if value.is_empty() {
+                continue;
+            }
+            let path = Path::new(value);
             ensure!(
                 path.is_absolute()
                     && path
@@ -179,6 +250,7 @@ impl Settings {
                 "Укажите полный путь к java.exe или оставьте поле пустым"
             );
         }
+        self.java_paths.retain(|_, value| !value.is_empty());
         Ok(())
     }
 
@@ -215,6 +287,24 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_legacy_java_and_validates_each_saved_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("jdk-21/bin/java.exe");
+        let legacy = format!("java_path = '{}'\njava_major = 21\n", path.display());
+        let mut prefs = Settings::parse(legacy.as_bytes()).unwrap();
+        assert_eq!(prefs.java_for(21), path.to_string_lossy());
+        assert!(prefs.java_for(17).is_empty());
+        prefs.set_java(17, "wrong".into());
+        assert!(prefs.save(temp.path()).is_err());
+        prefs.set_java(17, String::new());
+        prefs.save(temp.path()).unwrap();
+        let migrated = std::fs::read_to_string(temp.path().join(FILE)).unwrap();
+        assert!(migrated.contains("[java_paths]") && !migrated.contains("java_major"));
+        assert_eq!(Settings::load(temp.path()).unwrap(), prefs);
+        assert!(Settings::parse(b"download_mib = 1025").is_err());
+    }
     use std::fs;
 
     #[test]

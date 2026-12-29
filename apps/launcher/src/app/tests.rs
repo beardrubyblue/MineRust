@@ -67,17 +67,23 @@ fn file_check_supports_cancel_and_ignores_stale_results() {
         disk_bytes: 4096,
         available: 10000,
     };
-    let _ = app.update(Message::Inspected(app.job_id, Ok(info)));
+    let report = |files| readiness::Report {
+        files,
+        major: 21,
+        java: readiness::Java::Install,
+        online: true,
+    };
+    let _ = app.update(Message::Inspected(app.job_id, Ok(report(info))));
     assert!(app.job.is_none());
     assert!(app.notice.as_deref().unwrap().contains("3/4"));
     assert!(app.notice.as_deref().unwrap().contains("42 Б"));
     let _ = app.job(Job::Inspect, Task::none());
     let _ = app.update(Message::Inspected(
         app.job_id,
-        Ok(download::Estimate {
+        Ok(report(download::Estimate {
             available: 10,
             ..info
-        }),
+        })),
     ));
     assert!(app.error.as_deref().unwrap().contains("Недостаточно места"));
     assert!(app.job.is_none());
@@ -297,9 +303,11 @@ fn settings_cancel_discards_changes_and_save_persists_memory() {
     let _ = app.update(Message::Memory(7));
     click(&mut app, "Менеджер Java");
     app.runtimes.stop();
+    click(&mut app, "Java 21");
     let _ = app.update(Message::EditJava("example".into()));
+    assert_eq!(app.draft.java_for(21), "example");
     click(&mut app, "Выбирать автоматически");
-    assert!(app.draft.java_path.is_empty());
+    assert!(app.draft.java_for(21).is_empty());
     click(&mut app, "Отмена");
     assert_eq!(app.page, Page::Home);
     assert_eq!(app.prefs.memory_gb, 4);
@@ -350,8 +358,22 @@ async fn check_files_from_library_without_an_account() {
         ));
         run_task(&mut app, check).await;
         assert!(app.job.is_none());
-        assert!(app.notice.as_ref().unwrap().contains(&format!("0/{files}")));
-        assert!(click_label(&app, size, app.notice.as_ref().unwrap()).is_empty());
+        let report = app.library.report.as_ref().unwrap();
+        assert_eq!(report.files.missing, files);
+        assert_eq!(report.files.cached, 0);
+        assert!(click_label(&app, size, "Готовность к запуску").is_empty());
+        assert!(matches!(
+            click_label(&app, size, "Аккаунт").as_slice(),
+            [Message::Go(Page::Account)]
+        ));
+        assert!(matches!(
+            click_label(&app, size, "Память").as_slice(),
+            [Message::Go(Page::Settings)]
+        ));
+        assert!(matches!(
+            click_label(&app, size, "Менеджер Java").as_slice(),
+            [Message::Section(Section::Java)]
+        ));
         assert!(app.account.is_none());
         assert!(!root.exists());
     }

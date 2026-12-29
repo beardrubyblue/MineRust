@@ -41,9 +41,11 @@ On Windows x64, MineRust checks [GitHub Releases](https://github.com/beardrubybl
 
 On the **Игра** (Play) or **Версии** (Versions) tab, open **Версия игры** (Game version) and type a release number. The current release appears first until you start typing. Use the arrow keys to navigate, Enter to select, or Esc to close the list. The launcher remembers your selection. In v0.1.2, click the refresh icon next to the search field in the [version picker](docs/version-picker.png) to fetch the latest list from Mojang.
 
-### Launcher settings in [v0.1.2](docs/releases/v0.1.2.md)
+### Launcher settings
 
-Preview [automatic memory](docs/memory.png), the [Java manager](docs/java-manager.png) and [window behavior](docs/behavior.png) with sample data.
+The [v0.1.3 development build](docs/releases/v0.1.3.md) adds separate Java paths, a launch readiness report and resumable file downloads. The [v0.1.2 release](docs/releases/v0.1.2.md) includes automatic memory, Java discovery and window preferences.
+
+Preview [automatic memory](docs/memory.png), the [Java manager](docs/java-manager.png), [download settings](docs/download-settings.png) and [window behavior](docs/behavior.png) with sample data.
 
 - **Память** (Memory) shows physical memory, currently available memory and the Java heap limit. New profiles use an automatic limit of 1–8 GiB. MineRust recalculates it immediately before starting the game. Existing profiles keep their previous manual limit. Turn off automatic mode to set 1–16 GiB. Windows and Java also need memory outside the heap.
 - Open **Настройки → Менеджер Java** (Settings → Java manager) to choose a runtime. Quick discovery checks Java environment variables, PATH, the JavaSoft registry, common installation folders and MineRust's own runtimes. If no compatible system Java is available, automatic mode uses the official Mojang runtime for the selected game.
@@ -53,13 +55,15 @@ Select **Быстрый поиск** (Quick search) to refresh the system and Mi
 
 The drive scan can also list Java from Prism and other launchers. These results are for **manual selection only**. MineRust leaves other launchers' files untouched.
 
-Choose **Выбрать** (Select) beside a compatible x64 runtime. **Проверить Java** (Check Java) runs the selected executable to verify its version and architecture. Only choose executables you trust. Select **Сохранить** (Save) to use it for games requiring the same Java major version. Other releases use automatic selection. Select **Указать путь** (Enter path) to type a full path to `java.exe`, or switch back with **Выбирать автоматически** (Choose automatically).
+In v0.1.3, select a Java major such as **Java 17** or **Java 21**, then choose **Выбрать** (Select) beside a compatible x64 runtime or **Указать путь** (Enter path) to type the full path to `java.exe`. Select **Сохранить** (Save). Minecraft 1.20.1 and 1.21.1 will remember their Java 17 and 21 choices independently. **Выбирать автоматически** (Choose automatically) clears only the selected major. **Проверить Java** (Check Java) runs the selected executable to verify its version and architecture. Only choose executables you trust.
 
 Expand **Java от Mojang** to install or repair Java 17, Java 21 or the runtime required by your selected release. These actions verify files in the MineRust runtime directory and leave the current game and Java selection unchanged.
 
-### Check the game files
+### Check launch readiness
 
-In v0.1.2, open **Версии** (Versions) and select **Проверить файлы** (Check files) beside the installed release or next to **Установить** (Install) for a new one. The result shows how many files are valid, how much data is missing and how much space is available. You can also run the check from the repository root.
+Open **Версии** (Versions), select the desired release and click **Проверить файлы** (Check files). In v0.1.3 the [readiness report](docs/readiness.png) shows cache integrity, estimated downloads, free disk space, Java version and architecture, memory, Mojang catalog connectivity and local session state. You can open Java, memory or account settings from the report. The check reads Java metadata without executing it. A reachable catalog does not establish access to Minecraft Services or ownership of the game.
+
+To check files and disk requirements from the repository root, run this command.
 
 ```powershell
 cargo run --locked -p minerust-launcher -- plan 1.21.1
@@ -88,7 +92,11 @@ The local [installation record](apps/launcher/src/installations.rs) tracks compl
 
 MineRust checks the selected Java executable before downloading the client. Only runtimes managed by MineRust are installed or repaired. The download counter covers both Java and the game when a runtime download is required.
 
-The [download panel](docs/download.png) shows bytes received, verified files, speed and estimated time remaining. You can switch between **Игра**, **Версии** and **Настройки** during installation. Version and launch settings stay locked while files are in use. **Пауза** (Pause) keeps the current transfer open. **Продолжить** (Resume) continues it in the same session. Closing the launcher or cancelling keeps verified game files. Incomplete files start over on the next attempt.
+The [download panel](docs/download.png) shows bytes received, verified files, speed and estimated time remaining. You can switch between **Игра**, **Версии** and **Настройки** during installation. Version and launch settings stay locked while files are in use. **Пауза** (Pause) suspends an active transfer. **Продолжить** (Resume) continues it.
+
+In v0.1.3, use **Настройки → Загрузки** (Settings → Downloads) to cap all concurrent game and Java transfers at a combined 1–1024 MiB/s. The default is unlimited. Launcher updates use a separate download.
+
+Transient network failures trigger automatic retries. Select **Повторить сейчас** (Retry now) to skip the wait. After closing MineRust, choose **Продолжить** under **Версии** for an interrupted game installation. MineRust keeps verified files and requests the remaining bytes of each incomplete file where supported. It restarts an individual file if the server declines the range or the resumed data fails verification. Empty and week-old partial files are cleaned up when a new transfer starts.
 
 **Запуск…** (Starting) changes to **Игра запущена** (Game running) when Windows starts the game process. Reaching the main menu is a separate step inside Minecraft. Closing the launcher window during startup or play minimizes it and keeps the release locked. MineRust restores the window when the process exits if you used the close button.
 

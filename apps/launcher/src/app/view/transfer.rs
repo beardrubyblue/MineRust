@@ -31,6 +31,8 @@ impl App {
         );
         let label = if info.paused {
             "Пауза"
+        } else if self.progress.retrying() {
+            "Повторяем загрузку…"
         } else if info.received >= info.bytes {
             "Проверка файлов…"
         } else {
@@ -48,7 +50,13 @@ impl App {
             .spacing(3)
             .width(Fill);
         let mut controls = row![summary].align_y(Center).spacing(14);
-        if !info.paused && info.received < info.bytes {
+        if self.progress.retrying() && !info.paused {
+            controls = controls.push(action(
+                "Повторить сейчас",
+                Message::RetryDownload(self.job_id),
+                false,
+            ));
+        } else if !info.paused && info.received < info.bytes {
             let speed = if let (Some(rate), Some(eta)) = (info.speed, info.eta()) {
                 column![
                     text(format!("{}/с", format_size(rate))).size(15).font(MED),

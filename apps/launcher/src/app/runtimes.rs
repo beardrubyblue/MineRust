@@ -9,6 +9,7 @@ use std::{path::PathBuf, sync::Arc};
 
 #[derive(Default)]
 pub(super) struct Manager {
+    pub major: Option<u32>,
     pub edit_path: bool,
     pub show_downloads: bool,
     pub rows: Vec<Runtime>,
@@ -79,6 +80,15 @@ impl Manager {
 }
 
 impl App {
+    pub(super) fn editing_java(&self) -> Option<u32> {
+        self.runtimes.major.or_else(|| self.required_java())
+    }
+
+    pub(super) fn java_path(&self) -> &str {
+        self.editing_java()
+            .map_or(&self.draft.java_path, |major| self.draft.java_for(major))
+    }
+
     pub(super) fn required_java(&self) -> Option<u32> {
         self.plan
             .as_ref()
@@ -102,6 +112,7 @@ impl App {
             .filter(|r| r.origin == Origin::External && !full)
             .map(|r| r.exe.clone())
             .collect();
+        selected.extend(self.draft.java_paths.values().map(PathBuf::from));
         if !self.prefs.java_path.is_empty() {
             selected.push(self.prefs.java_path.clone().into());
         }
@@ -125,6 +136,7 @@ impl App {
             self.notice = None;
             self.error = None;
             self.runtimes.edit_path = false;
+            self.runtimes.major = None;
         }
         self.section = section;
         use iced::widget::operation;
@@ -143,11 +155,13 @@ impl App {
             .find(|r| r.exe == exe)
             .context("Повторите поиск Java")?;
         ensure!(
-            runtime.compatible(self.required_java()),
+            runtime.compatible(self.editing_java()),
             "Эта Java не подходит для выбранной версии игры"
         );
-        self.draft.java_path = runtime.path();
-        self.draft.java_major = Some(runtime.major);
+        if self.editing_java().is_none() {
+            self.runtimes.major = Some(runtime.major);
+        }
+        self.draft.set_java(runtime.major, runtime.path());
         self.runtimes.edit_path = false;
         self.error = None;
         self.notice = None;
@@ -159,9 +173,9 @@ impl App {
     pub(super) fn draft_runtime(&self) -> Option<&Runtime> {
         self.runtimes.rows.iter().find(|r| {
             r.origin != Origin::Managed
-                && r.compatible(self.required_java())
-                && Some(r.major) == self.draft.java_major
-                && r.path() == self.draft.java_path
+                && Some(r.major) == self.editing_java()
+                && r.compatible(self.editing_java())
+                && r.path() == self.java_path()
         })
     }
 
@@ -202,7 +216,7 @@ impl App {
             current.is_some() || reference.is_some(),
             "Для установки Java обновите каталог Mojang"
         );
-        self.progress = download::Progress::default();
+        self.progress = download::Progress::limited(self.prefs.download_mib);
         self.runtimes.installing = Some(major);
         self.journal.info("Проверка и установка Java от Mojang");
         let (http, root, progress) = (self.http.clone(), self.root.clone(), self.progress.clone());
@@ -266,13 +280,16 @@ impl App {
 
     pub(super) fn same_java(&self) -> bool {
         self.draft.java_path == self.prefs.java_path
-            && self.draft.java_major == self.prefs.java_major
+            && self.draft.java_paths == self.prefs.java_paths
     }
 
     pub(super) fn active_java_path(&self) -> Option<String> {
         self.plan
             .as_ref()
-            .filter(|_| self.same_java())
+            .filter(|p| {
+                self.editing_java() == self.required_java()
+                    && self.java_path() == self.prefs.java_for(p.version.java_version.major_version)
+            })
             .map(|p| java::display_path(&p.java))
     }
 }

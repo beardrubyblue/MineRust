@@ -21,6 +21,7 @@ pub(super) enum Action {
 
 #[derive(Default)]
 pub(super) struct Library {
+    pub report: Option<super::readiness::Report>,
     pub entries: Vec<Entry>,
     pub checks: HashMap<String, Estimate>,
     pub checking: Option<String>,
@@ -38,6 +39,7 @@ impl Library {
 
 impl App {
     pub(super) fn scan_library(&mut self) -> Task<Message> {
+        self.library.report = None;
         let root = self.root.clone();
         self.library.generation += 1;
         let generation = self.library.generation;

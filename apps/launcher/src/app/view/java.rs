@@ -12,15 +12,12 @@ fn small<'a>(name: impl Into<String>, message: Option<Message>) -> Ui<'a> {
 
 impl App {
     fn java_choice(&self) -> Ui<'_> {
-        let path = &self.draft.java_path;
-        let same = self.same_java();
-        let other_major = self
-            .draft
-            .java_major
-            .zip(self.required_java())
-            .is_some_and(|(a, b)| a != b);
-        let automatic = path.trim().is_empty() || other_major;
-        let active = self.plan.as_ref().filter(|_| same);
+        let path = self.java_path();
+        let editing_major = self.editing_java();
+        let current = editing_major == self.required_java();
+        let same = editing_major.is_none_or(|major| path == self.prefs.java_for(major));
+        let automatic = path.trim().is_empty();
+        let active = self.plan.as_ref().filter(|_| current && same);
         let local = self.draft_runtime();
         let verified = active.is_some_and(|p| self.verified_java.as_ref() == Some(&p.java))
             || local.is_some_and(|r| self.verified_java.as_ref() == Some(&r.exe));
@@ -37,11 +34,9 @@ impl App {
             _ if !same && local.is_some() => "Выбрана вручную. Проверка запустит java.exe.".into(),
             _ if !same && automatic => "Сохраните настройки для автоматического выбора.".into(),
             _ if !same => "Сохраните выбор перед проверкой Java.".into(),
-            _ if other_major => format!(
-                "Выбор Java {} сохранён. Для этой игры действует автовыбор.",
-                self.draft.java_major.unwrap_or_default()
-            ),
             _ if verified => "Java проверена и готова к запуску.".into(),
+            _ if !current && automatic => "Автовыбор для этой версии Java.".into(),
+            _ if !current => "Для этой версии сохранён отдельный путь.".into(),
             Some(Source::System(version)) => format!("Автовыбор · Системная Java {version} x64"),
             Some(Source::Managed { .. }) if present => {
                 "Java от Mojang найдена в папке MineRust.".into()
@@ -55,16 +50,30 @@ impl App {
             _ if self.loading => "Уточняем требования игры…".into(),
             _ => "Для проверки совместимости обновите каталог Mojang.".into(),
         };
-        let mut title = row![
-            text(format!("Minecraft {}", self.prefs.version))
-                .font(MED)
-                .size(16),
-        ]
-        .spacing(10)
-        .align_y(Center);
-        if let Some(major) = self.required_java() {
-            title = title.push(badge(format!("Java {major} x64")));
+        let mut majors = vec![17, 21];
+        majors.extend(self.required_java());
+        majors.extend(
+            self.draft
+                .java_paths
+                .keys()
+                .filter_map(|s| s.parse::<u32>().ok()),
+        );
+        majors.extend(editing_major);
+        majors.sort_unstable();
+        majors.dedup();
+        let mut title = row![].spacing(5).align_y(Center);
+        for major in majors {
+            let selected = Some(major) == editing_major;
+            title = title.push(
+                button(text(format!("Java {major}")).size(14).font(MED))
+                    .padding([6, 10])
+                    .style(if selected { primary } else { control })
+                    .on_press_maybe(self.job.is_none().then_some(Message::EditMajor(major))),
+            );
         }
+        let title = iced::widget::scrollable(title).direction(scrollable::Direction::Horizontal(
+            scrollable::Scrollbar::new().width(3).scroller_width(3),
+        ));
         let check = small(
             if install {
                 "Установить Java"
@@ -89,14 +98,23 @@ impl App {
                     .on_press_maybe(self.job.is_none().then_some(Message::AutoJava)),
             );
         }
-        actions = actions.push(check);
+        if current || local.is_some() {
+            actions = actions.push(check);
+        }
+        let requirement = match editing_major {
+            Some(major) if current => {
+                format!("Minecraft {}  ·  Java {major} x64", self.prefs.version)
+            }
+            Some(major) => format!("Для версий Minecraft на Java {major} x64"),
+            None => "Выберите версию Java".into(),
+        };
         let info = column![
-            title,
+            text(requirement).size(14).font(MED),
             text(note).size(13).color(if verified { OK } else { MUTED })
         ]
         .width(Fill)
         .spacing(6);
-        let mut body = column![row![info, actions].spacing(12).align_y(Center)].spacing(12);
+        let mut body = column![title, row![info, actions].spacing(12).align_y(Center)].spacing(10);
         if editing {
             body = body.push(
                 text_input("Полный путь к java.exe", path)
@@ -106,7 +124,7 @@ impl App {
                     .size(14)
                     .on_input_maybe(self.job.is_none().then_some(Message::EditJava)),
             );
-        } else if !path.is_empty() && !self.runtimes.rows.iter().any(|r| r.path() == *path) {
+        } else if !path.is_empty() && !self.runtimes.rows.iter().any(|r| r.path() == path) {
             body = body.push(
                 text(path)
                     .size(13)
@@ -118,12 +136,13 @@ impl App {
     }
     fn runtime_row(&self, runtime: &Runtime, active: Option<&str>) -> Ui<'_> {
         let path = runtime.path();
-        let selected = if self.draft.java_path.is_empty() {
+        let saved = self.draft.java_for(runtime.major) == path;
+        let selected = if self.java_path().is_empty() {
             active == Some(path.as_str())
         } else {
-            path == self.draft.java_path
+            path == self.java_path()
         };
-        let compatible = runtime.compatible(self.required_java());
+        let compatible = runtime.compatible(self.editing_java());
         let source = match runtime.origin {
             Origin::Managed => "MineRust",
             Origin::System => "Система",
@@ -150,9 +169,13 @@ impl App {
         .width(Fill)
         .spacing(4);
         let choice: Ui = if !compatible {
-            label("Не подходит").into()
+            if runtime.arch == "x64" && saved {
+                text("Сохранена").color(MUTED).size(14).into()
+            } else {
+                label("Не подходит").into()
+            }
         } else if selected {
-            text(if self.draft.java_path.is_empty() {
+            text(if self.java_path().is_empty() {
                 "Автовыбор"
             } else {
                 "Выбрана"
@@ -236,7 +259,7 @@ impl App {
         )
         .style(ghost)
         .padding([5, 8])
-        .on_press_maybe(idle.then_some(Message::ToggleJavaPath));
+        .on_press_maybe((idle && self.editing_java().is_some()).then_some(Message::ToggleJavaPath));
         list =
             list.push(row![text(status).size(13).color(MUTED).width(Fill), path].align_y(Center));
         let open = manager.show_downloads;

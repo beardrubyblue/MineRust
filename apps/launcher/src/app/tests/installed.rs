@@ -8,7 +8,13 @@ use std::{fs, path::Path};
 const ID: &str = "1.21.1";
 
 fn sample(root: &Path) -> App {
-    let mut app = App::new(root.into(), download::client().unwrap());
+    // Keep the catalog connectivity probe local in offline widget tests.
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .resolve("piston-meta.mojang.com", "127.0.0.1:1".parse().unwrap())
+        .build()
+        .unwrap();
+    let mut app = App::new(root.into(), http);
     app.prefs.client_id.clear();
     app.loading = false;
     app.releases = example_releases();
@@ -29,6 +35,59 @@ async fn open_library(app: &mut App) {
     assert_eq!(app.page, Page::Library);
     assert!(!app.library.scanning);
     assert!(app.library.error.is_none());
+}
+
+#[tokio::test]
+async fn download_limit_persists_only_after_save_and_can_be_cleared() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = sample(dir.path());
+    for (preset, action, saved) in [
+        ("10", "Сохранить", 10),
+        ("50", "Отмена", 10),
+        ("Без лимита", "Сохранить", 0),
+    ] {
+        for label in ["Настройки", "Загрузки", preset, action] {
+            let _ = click(&mut app, label);
+        }
+        assert_eq!(app.prefs.download_mib, saved);
+        app = sample(dir.path());
+        assert_eq!(app.prefs.download_mib, saved);
+    }
+}
+
+#[tokio::test]
+async fn readiness_reports_a_missing_runtime_and_keeps_actions_in_the_small_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = sample(dir.path());
+    open_library(&mut app).await;
+    let check = click(&mut app, "Проверить файлы");
+    run_task(&mut app, check).await;
+    let report = app.library.report.as_mut().unwrap();
+    assert!(!report.online);
+    assert!(matches!(report.java, readiness::Java::Missing));
+    report.files.available = 0;
+    assert!(report.files.check_space().is_err());
+    let size = Size::new(840., 540.);
+    assert!(matches!(
+        click_label(&app, size, "Аккаунт").as_slice(),
+        [Message::Go(Page::Account)]
+    ));
+    assert!(matches!(
+        click_label(&app, size, "Память").as_slice(),
+        [Message::Go(Page::Settings)]
+    ));
+    assert!(matches!(
+        click_label(&app, size, "Менеджер Java").as_slice(),
+        [Message::Section(Section::Java)]
+    ));
+    assert!(matches!(
+        click_label(&app, size, "Повторить").as_slice(),
+        [Message::Reload]
+    ));
+    let back = click(&mut app, "К списку версий");
+    run_task(&mut app, back).await;
+    assert!(app.library.report.is_none());
+    assert!(!dir.path().join("runtime").exists());
 }
 
 #[tokio::test]
