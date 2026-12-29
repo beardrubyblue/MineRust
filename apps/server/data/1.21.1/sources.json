@@ -1,0 +1,78 @@
+{
+  "blocks.json": {
+    "url": "https://raw.githubusercontent.com/PrismarineJS/minecraft-data/0472b895985a7be903a86dfd8ce814c1edb8d8d2/data/pc/1.21.1/blocks.json",
+    "sha256": "7d1d95c4e0255f9f269293e8077c7923c9ec0ff902a9a475ed131da8b26bc654"
+  },
+  "loginPacket.json": {
+    "url": "https://raw.githubusercontent.com/PrismarineJS/minecraft-data/0472b895985a7be903a86dfd8ce814c1edb8d8d2/data/pc/1.21.1/loginPacket.json",
+    "sha256": "f16228ac99d63559b1eb704ebd7e5e649b5ac92eccea922babfe0ae4c5a7f092"
+  },
+  "meta.json": {
+    "url": "https://raw.githubusercontent.com/misode/mcmeta/7cffbcdad5fa36f22acef6bd4b869ecad4ca3fd9/version.json",
+    "sha256": "dc02e5b2ccde59013371dc06e4294985d27ce3c936ee2b89b7d954cd5ec4dc4e"
+  },
+  "registries.json": {
+    "url": "https://raw.githubusercontent.com/PixiGeko/Minecraft-generated-data/73a2ccec7a079aba333f60a9c2cde308fac28878/1.21/releases/1.21.1/minecraft-generated/reports/registries.json",
+    "sha256": "dc2a233b69c590714e0c446a6dc671ea87ec24fedd4f24d75806387b82d7d2c0"
+  },
+  "report-blocks.json": {
+    "url": "https://raw.githubusercontent.com/PixiGeko/Minecraft-generated-data/73a2ccec7a079aba333f60a9c2cde308fac28878/1.21/releases/1.21.1/minecraft-generated/reports/blocks.json",
+    "sha256": "0dde7f869588905763ea6ff2e7e01bec1db740a58d27477fd27c2f07fb029f73"
+  },
+  "tags-banner_pattern.json": {
+    "url": "https://raw.githubusercontent.com/misode/mcmeta/7cffbcdad5fa36f22acef6bd4b869ecad4ca3fd9/data/tag/banner_pattern/data.min.json",
+    "sha256": "f2c94253c953be787fd034b8f74c3f07d21bbf82fa62cf5e5ae807686d483104"
+  },
+  "tags-block.json": {
+    "url": "https://raw.githubusercontent.com/misode/mcmeta/7cffbcdad5fa36f22acef6bd4b869ecad4ca3fd9/data/tag/block/data.min.json",
+    "sha256": "108dac5006bce5d86d2c045f00d0dfb18053fa4d5b345e2cc39d0dce1542b0dd"
+  },
+  "tags-cat_variant.json": {
+    "url": "https://raw.githubusercontent.com/misode/mcmeta/7cffbcdad5fa36f22acef6bd4b869ecad4ca3fd9/data/tag/cat_variant/data.min.json",
+    "sha256": "0036b4a1608c3c92fabdae12e7a4af31d60566c3e56d96e64045a63b8dd53110"
+  },
+  "tags-damage_type.json": {
+    "url": "https://raw.githubusercontent.com/misode/mcmeta/7cffbcdad5fa36f22acef6bd4b869ecad4ca3fd9/data/tag/damage_type/data.min.json",
+    "sha256": "c6f87db065e1af35b2681469de999c6074c488aa65037886a09eaff5e27c6f2f"
+  },
+  "tags-enchantment.json": {
+    "url": "https://raw.githubusercontent.com/misode/mcmeta/7cffbcdad5fa36f22acef6bd4b869ecad4ca3fd9/data/tag/enchantment/data.min.json",
+    "sha256": "0ace54c16fdd727257d5def04411ea8d5e0ad1397c04587cb423c23dad5fc51d"
+  },
+  "tags-entity_type.json": {
+    "url": "https://raw.githubusercontent.com/misode/mcmeta/7cffbcdad5fa36f22acef6bd4b869ecad4ca3fd9/data/tag/entity_type/data.min.json",
+    "sha256": "2bc55904368f697db13ff3d4815ed2f65cd59efc568315202632e787f29ddeae"
+  },
+  "tags-fluid.json": {
+    "url": "https://raw.githubusercontent.com/misode/mcmeta/7cffbcdad5fa36f22acef6bd4b869ecad4ca3fd9/data/tag/fluid/data.min.json",
+    "sha256": "d9758c041bd5596a77a0b0af3d34d59c2680fb11ff5da16d5b410efaa3619db5"
+  },
+  "tags-game_event.json": {
+    "url": "https://raw.githubusercontent.com/misode/mcmeta/7cffbcdad5fa36f22acef6bd4b869ecad4ca3fd9/data/tag/game_event/data.min.json",
+    "sha256": "a758d47279302095e62827b939fa4445bf262600f51228e65d330747521058a5"
+  },
+  "tags-instrument.json": {
+    "url": "https://raw.githubusercontent.com/misode/mcmeta/7cffbcdad5fa36f22acef6bd4b869ecad4ca3fd9/data/tag/instrument/data.min.json",
+    "sha256": "1c2f583ffd8785c13787fd319af1721f785cb967a776c3c4ab74eef235a01570"
+  },
+  "tags-item.json": {
+    "url": "https://raw.githubusercontent.com/misode/mcmeta/7cffbcdad5fa36f22acef6bd4b869ecad4ca3fd9/data/tag/item/data.min.json",
+    "sha256": "09c71388cc3f241b63da9043d50a0df5b333ae919ed16f1ca907d3a9976ce23e"
+  },
+  "tags-painting_variant.json": {
+    "url": "https://raw.githubusercontent.com/misode/mcmeta/7cffbcdad5fa36f22acef6bd4b869ecad4ca3fd9/data/tag/painting_variant/data.min.json",
+    "sha256": "677535fb95cf0a453addd8a2cc2cc5e458bf5af605f041f24bc10fc7e17cded5"
+  },
+  "tags-point_of_interest_type.json": {
+    "url": "https://raw.githubusercontent.com/misode/mcmeta/7cffbcdad5fa36f22acef6bd4b869ecad4ca3fd9/data/tag/point_of_interest_type/data.min.json",
+    "sha256": "a6199c3c0a927b042e25e85d185a146a2acd47aae222eefe870829919258fa69"
+  },
+  "tags-worldgen-biome.json": {
+    "url": "https://raw.githubusercontent.com/misode/mcmeta/7cffbcdad5fa36f22acef6bd4b869ecad4ca3fd9/data/tag/worldgen/biome/data.min.json",
+    "sha256": "ff82f7534bee9b05aa4fe01874266202cf7b9ae5fcba16e55178c366c0ea81f8"
+  },
+  "version.json": {
+    "url": "https://raw.githubusercontent.com/PrismarineJS/minecraft-data/0472b895985a7be903a86dfd8ce814c1edb8d8d2/data/pc/1.21.1/version.json",
+    "sha256": "da9541e79f0a996c5a041003d41f194056bd363bb216b75b978e87a6d994873d"
+  }
+}

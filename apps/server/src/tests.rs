@@ -18,7 +18,8 @@ const PING: &[u8] = b"\x09\x01abcdefgh";
 async fn start_server() -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    tokio::spawn(super::serve(listener, super::Server::new(None).unwrap()));
+    let server = super::Server::new(None, crate::registry::Registries::load().unwrap()).unwrap();
+    tokio::spawn(super::serve(listener, server));
     addr
 }
 

@@ -174,11 +174,21 @@ The [server](apps/server) listens only on `127.0.0.1:25565` for Java Edition 1.2
 
 The [first playable server milestone](docs/server-mvp.md) targets a 15-minute run through a flat world and two successful reconnects with an unmodified Java 1.21.1 client. The [protocol notes](docs/server-protocol-767.md) and [acceptance route](docs/acceptance.md#server-route) are in Russian.
 
+The server embeds a [versioned registry snapshot](apps/server/data/1.21.1/registries.json) and checks it before opening the port. It contains the ordered keys for 11 synchronized registries, block state ranges, dimension geometry and resolved tag IDs. Sending these registries to the client is the next milestone.
+
 ### Build and test the server
 
 Server and workspace builds compile [OpenSSL from source](https://docs.rs/openssl/latest/openssl/#vendored). On Windows, use the MSVC C++ build tools and native [Strawberry Perl](https://strawberryperl.com/). If multiple versions of Perl are installed, set `OPENSSL_SRC_PERL` to the full path of the native `perl.exe` before building. On Linux, install a C toolchain, Make and Perl. Building only `minerust-launcher` does not require these server dependencies.
 
-Run both commands from the repository root in separate terminals.
+To inspect the embedded data without reading the allowlist or opening a port, run
+
+```powershell
+cargo run --locked -p minerust-server -- --check-registries
+```
+
+The compiled server needs no Minecraft installation or external data files for this check. [Regeneration instructions and sources](docs/server-protocol-767.md#configuration) are for contributors only.
+
+To check the running server, run the following commands from the repository root in separate terminals.
 
 ```powershell
 cargo run --locked -p minerust-server

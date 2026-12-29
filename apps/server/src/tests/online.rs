@@ -44,7 +44,7 @@ async fn fixture(status: u16, body: &str, allowed: Uuid) -> SocketAddr {
                 .unwrap();
         }
     });
-    let server = Server::new(Some(sessions)).unwrap();
+    let server = Server::new(Some(sessions), crate::registry::Registries::load().unwrap()).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(serve(listener, server));

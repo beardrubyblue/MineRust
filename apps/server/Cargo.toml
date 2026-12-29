@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[[example]]
+name = "registry_767"
+test = true
+
 [dependencies]
 minerust-protocol = { workspace = true, features = ["server"] }
 num-bigint = "0.4"

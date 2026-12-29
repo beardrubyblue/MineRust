@@ -1,6 +1,7 @@
 use crate::{
     auth::{Failure, Sessions},
     crypto::Keys,
+    registry::Registries,
 };
 use minerust_protocol::{
     GAME_VERSION, PROTOCOL_VERSION, configuration,
@@ -25,6 +26,7 @@ struct Online {
 }
 
 pub struct Server {
+    pub registries: Registries,
     status: Status,
     online: Option<Online>,
     checking: Semaphore,
@@ -32,7 +34,7 @@ pub struct Server {
 }
 
 impl Server {
-    pub fn new(sessions: Option<Sessions>) -> io::Result<Self> {
+    pub fn new(sessions: Option<Sessions>, registries: Registries) -> io::Result<Self> {
         let (online, motd) = match sessions {
             Some(sessions) => (
                 Some(Online {
@@ -44,6 +46,7 @@ impl Server {
             None => (None, "MineRust · Проверка связи · Вход пока закрыт"),
         };
         Ok(Self {
+            registries,
             status: Status::new(motd, Players { online: 0, max: 1 }),
             online,
             checking: Semaphore::new(4),

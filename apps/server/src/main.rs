@@ -2,6 +2,7 @@ mod auth;
 mod config;
 mod connection;
 mod crypto;
+mod registry;
 #[cfg(test)]
 mod tests;
 
@@ -12,6 +13,14 @@ use tokio::{net::TcpListener, sync::Semaphore};
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> io::Result<()> {
+    let registries = registry::Registries::load()?;
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--check-registries")
+    {
+        registries.report();
+        return Ok(());
+    }
     let allowed = config::load(Path::new(config::PATH))?;
     let sessions = if allowed.is_empty() {
         println!("Вход закрыт · добавьте свой UUID в {}", config::PATH);
@@ -20,7 +29,8 @@ async fn main() -> io::Result<()> {
         println!("Проверка сессии Mojang · одно место · мир пока не готов");
         Some(Sessions::new(allowed).map_err(|_| io::Error::other("Не удалось настроить HTTPS"))?)
     };
-    let server = Server::new(sessions)?;
+    let server = Server::new(sessions, registries)?;
+    println!("{}", server.registries);
     let listener = TcpListener::bind("127.0.0.1:25565").await?;
     println!(
         "MineRust · {} · Ctrl+C для остановки",
