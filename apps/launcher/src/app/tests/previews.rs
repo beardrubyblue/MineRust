@@ -89,8 +89,21 @@ async fn render_previews() {
     run_task(&mut app, check).await;
     render(&app, &destination, "checked", 840, 540);
     let _ = app.update(Message::Go(Page::Settings));
+    // Keep host JDK paths and Windows account names out of screenshots.
+    let selected = app.plan.take();
+    let mut example = crate::installations::tests::plan(dir.path(), "1.21.1");
+    example.java_source = crate::java::Source::Managed {
+        present: false,
+        other: vec![],
+    };
+    app.plan = Some(Arc::new(example));
     snapshot(&app, "settings");
     render(&app, &destination, "settings-small", 840, 540);
+    let example = Arc::get_mut(app.plan.as_mut().unwrap()).unwrap();
+    example.java_source = crate::java::Source::System("21.0.13".into());
+    example.java = r"C:\Program Files\Java\jdk-21\bin\java.exe".into();
+    render(&app, &destination, "java-system", 840, 540);
+    app.plan = selected;
     let _ = app.update(Message::Go(Page::Account));
     snapshot(&app, "account");
     let _ = app.update(Message::Go(Page::Registration));

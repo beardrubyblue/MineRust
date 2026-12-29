@@ -49,6 +49,8 @@ jobs:
           $probe = Start-Process -FilePath $env:MINERUST_TEST_INSTALLER -ArgumentList '--check-build', $env:LAUNCHER_VERSION -WindowStyle Hidden -Wait -PassThru
           if ($probe.ExitCode -ne 0) { throw 'Build check failed' }
           cargo +stable test --locked -p minerust-launcher replace_running_windows_image -- --ignored
+          if ($LASTEXITCODE) { exit 1 }
+          ./packaging/windows/test-install.ps1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: launcher-x64

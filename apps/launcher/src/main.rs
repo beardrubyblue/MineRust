@@ -8,6 +8,7 @@ mod game;
 mod installations;
 #[cfg(windows)]
 mod instance;
+mod java;
 mod journal;
 mod settings;
 mod storage;

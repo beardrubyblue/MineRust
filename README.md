@@ -10,6 +10,8 @@ MineRust is a standalone Rust launcher for **vanilla Minecraft Java Edition on W
 
 ## Install on Windows x64
 
+**[Download the latest MineRust installer for Windows x64](https://github.com/beardrubyblue/MineRust/releases/latest/download/MineRust-windows-x86_64.exe)**
+
 Starting with **v0.1.1**, download `MineRust-windows-x86_64.exe` from [GitHub Releases](https://github.com/beardrubyblue/MineRust/releases) and run the Russian setup wizard. It installs MineRust for the current Windows user in `%LOCALAPPDATA%\Programs\MineRust`. The Start menu shortcut is included. You can also choose a desktop shortcut. The package is unsigned.
 
 Open **MineRust** from either shortcut. Launching again brings the existing window forward. The original v0.1.0 download was a portable executable. Close that version before your first installation. Your profile, settings, worlds, Java and cached game files stay in `%LOCALAPPDATA%\MineRust`.
@@ -39,7 +41,9 @@ On Windows x64, MineRust checks [GitHub Releases](https://github.com/beardrubybl
 
 On the **Игра** (Play) tab, open **Версия игры** (Game version) and type a release number. The current release appears first until you start typing. Use the arrow keys to navigate, Enter to select, or Esc to close the list. The launcher remembers your selection.
 
-In **Настройки** (Settings), use the slider or the − and + buttons to set the memory limit. Leave the Java path blank for automatic selection, or enter the path to your own `java.exe`. Select **Сохранить** (Save) to apply changes. You can also install the required runtime ahead of time with **Установить Java** (Install Java).
+In **Настройки** (Settings), set the memory limit and leave the Java path blank for automatic selection. MineRust checks the Java environment variables, PATH, JavaSoft registry entries and common Windows installation folders for the required x64 version. Discovery skips Prism Launcher and other launchers. If no compatible system Java is available, MineRust uses its own runtime or offers **Установить Java** (Install Java).
+
+Select **Повторить поиск** (Scan again) after installing Java. A detected runtime shows its path and **Проверить Java** (Check Java). To override automatic selection, enter the full path to `java.exe` and select **Сохранить** (Save).
 
 Select **Проверить файлы** (Check files) on the home screen to see how many files are already valid, how much data is missing, and how much space is available. You can also run the check from the repository root.
 
@@ -68,7 +72,7 @@ The local [installation record](apps/launcher/src/installations.rs) tracks compl
 
 ## Launch and troubleshooting
 
-MineRust checks the selected Java executable before downloading the client. With automatic selection it first installs or repairs the required runtime, then checks the Java version and architecture. The download counter covers both Java and the game.
+MineRust checks the selected Java executable before downloading the client. Only runtimes managed by MineRust are installed or repaired. The download counter covers both Java and the game when a runtime download is required.
 
 The [download panel](docs/download.png) shows bytes received, verified files, speed and estimated time remaining. You can switch between **Игра**, **Версии** and **Настройки** during installation. Version and launch settings stay locked while files are in use. **Пауза** (Pause) keeps the current transfer open. **Продолжить** (Resume) continues it in the same session. Closing the launcher or cancelling keeps verified game files. Incomplete files start over on the next attempt.
 

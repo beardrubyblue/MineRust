@@ -27,6 +27,48 @@ fn finishing_download(root: &std::path::Path) -> App {
 }
 
 #[test]
+fn automatic_java_settings_offer_a_check_for_system_and_installed_runtimes() {
+    use crate::java::Source;
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = sample(temp.path());
+    app.releases = example_releases();
+    let _ = app.update(Message::Go(Page::Settings));
+    let size = Size::new(840., 540.);
+    for (source, label) in [
+        (
+            Source::Managed {
+                present: false,
+                other: vec![17],
+            },
+            "Установить Java",
+        ),
+        (
+            Source::Managed {
+                present: true,
+                other: vec![],
+            },
+            "Проверить Java",
+        ),
+        (Source::System("21.0.13".into()), "Проверить Java"),
+    ] {
+        Arc::get_mut(app.plan.as_mut().unwrap())
+            .unwrap()
+            .java_source = source;
+        assert!(matches!(
+            click_label(&app, size, label).as_slice(),
+            [Message::InstallJava]
+        ));
+    }
+    let [msg] = click_label(&app, size, "Повторить поиск")
+        .try_into()
+        .unwrap();
+    assert!(matches!(msg, Message::RescanJava));
+    let _ = app.update(msg);
+    assert!(app.loading && app.plan.is_none() && app.fallback.is_some());
+    assert!(app.prefs.java_path.is_empty());
+}
+
+#[test]
 fn expired_session_refreshes_once_and_continues_directly_to_launch() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = finishing_download(dir.path());
@@ -249,7 +291,8 @@ async fn install_and_verify_java() {
         .unwrap();
     let releases = catalog::releases(&http).await.unwrap();
     let release = releases.iter().find(|r| r.id == "1.21.1").unwrap();
-    let plan = catalog::prepare(&http, root.path(), release, "")
+    // Always use the isolated runtime, even on a developer PC with a system JDK.
+    let plan = catalog::prepare_with_java(&http, root.path(), release, "", false)
         .await
         .unwrap();
     let runtime = &plan.files[..plan.runtime_count];
@@ -258,6 +301,18 @@ async fn install_and_verify_java() {
         .await
         .unwrap();
     game::check_java(&plan).await.unwrap();
+    let found = crate::java::select([plan.java.clone()], 21);
+    assert!(
+        found.selected.is_some(),
+        "A complete x64 JDK must be recognized"
+    );
+    let again = catalog::prepare_with_java(&http, root.path(), release, "", false)
+        .await
+        .unwrap();
+    assert!(matches!(
+        again.java_source,
+        crate::java::Source::Managed { present: true, .. }
+    ));
     let cached = download::inspect(root.path(), runtime, Default::default())
         .await
         .unwrap();

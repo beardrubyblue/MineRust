@@ -87,6 +87,7 @@ enum Message {
     InstallVersion,
     Inspected(u64, Response<download::Estimate>),
     InstallJava,
+    RescanJava,
     Progress,
     Pause(u64, bool),
     Cancel,
@@ -114,6 +115,7 @@ struct App {
     minimized: Option<window::Id>,
     picker: Option<Picker>,
     plan: Option<Arc<Plan>>,
+    verified_java: Option<PathBuf>,
     plan_id: u64,
     loading: bool,
     page: Page,
@@ -190,6 +192,7 @@ impl App {
             minimized: None,
             picker: None,
             plan: None,
+            verified_java: None,
             plan_id: 0,
             loading: true,
             page: Page::Home,
@@ -656,6 +659,14 @@ impl App {
                 });
             }
             Message::InstallJava => return Ok(self.install(Target::Java)),
+            Message::RescanJava if !self.loading && self.prefs.java_path.is_empty() => {
+                self.verified_java = None;
+                self.library.checks.clear();
+                self.error = None;
+                self.notice = None;
+                self.fallback = self.plan.take();
+                return Ok(self.prepare());
+            }
             Message::Pause(id, paused)
                 if id == self.job_id && matches!(self.job, Some(Job::Download(_))) =>
             {

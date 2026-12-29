@@ -1,4 +1,5 @@
 use crate::download::{self, File, Source, hash_ok, relative};
+use crate::java;
 use crate::storage::{folder, regular, replace};
 use anyhow::{Context, Result, ensure};
 use reqwest::Client;
@@ -208,6 +209,7 @@ pub struct Plan {
     pub asset_id: String,
     pub log_argument: Option<String>,
     pub java: PathBuf,
+    pub java_source: java::Source,
     pub runtime_count: usize,
 }
 impl Plan {
@@ -276,19 +278,47 @@ pub async fn prepare(
     release: &Release,
     java_path: &str,
 ) -> Result<Plan> {
+    prepare_with_java(http, root, release, java_path, true).await
+}
+
+pub(crate) async fn prepare_with_java(
+    http: &Client,
+    root: &Path,
+    release: &Release,
+    java_path: &str,
+    search_system: bool,
+) -> Result<Plan> {
     ensure!(release.supported(), "Выберите официальный выпуск от 1.19");
     let mut version: Version = download::json(http, &release.url, Some(&release.sha1))
         .await
         .context("Не удалось получить описание версии")?;
     ensure!(version.id == release.id, "Неверная версия в манифесте");
     let src = &version.asset_index.file;
-    let ((java, mut files), assets) = tokio::try_join!(
+    let ((java, mut files, java_source), assets) = tokio::try_join!(
         async {
-            if java_path.is_empty() {
-                java_files(http, root, &version.java_version).await
-            } else {
-                Ok((PathBuf::from(java_path), vec![]))
+            if !java_path.is_empty() {
+                return Ok((PathBuf::from(java_path), vec![], java::Source::Manual));
             }
+            let found = if search_system {
+                java::discover(version.java_version.major_version).await
+            } else {
+                java::Discovery::default()
+            };
+            if let Some((exe, version)) = found.selected {
+                return Ok((exe, vec![], java::Source::System(version)));
+            }
+            let (exe, files) = java_files(http, root, &version.java_version).await?;
+            let present = tokio::fs::metadata(&exe)
+                .await
+                .is_ok_and(|m| m.is_file() && m.len() > 0);
+            Ok((
+                exe,
+                files,
+                java::Source::Managed {
+                    present,
+                    other: found.other,
+                },
+            ))
         },
         download::json::<Assets>(http, &src.url, Some(&src.sha1))
     )?;
@@ -369,6 +399,7 @@ pub async fn prepare(
         asset_id,
         log_argument,
         java,
+        java_source,
         runtime_count,
     })
 }

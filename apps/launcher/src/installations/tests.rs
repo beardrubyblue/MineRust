@@ -27,6 +27,7 @@ pub(crate) fn plan(root: &Path, id: &str) -> Plan {
         asset_id: "fixture".into(),
         log_argument: None,
         java: root.join("runtime/bin/java.exe"),
+        java_source: crate::java::Source::Manual,
         runtime_count: 0,
     }
 }

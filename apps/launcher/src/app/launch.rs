@@ -63,6 +63,10 @@ impl App {
         self.abort = None;
         let job = self.job.take();
         self.library.checks.clear();
+        self.verified_java = result
+            .is_ok()
+            .then(|| self.plan.as_ref().map(|plan| plan.java.clone()))
+            .flatten();
         match (job, result) {
             (_, Err(error)) => {
                 if let Some(reason) = error.downcast_ref::<game::Failure>() {

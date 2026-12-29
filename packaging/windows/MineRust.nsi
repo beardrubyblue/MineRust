@@ -25,8 +25,10 @@ VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "ProductVersion" "${VERSION}"
 VIAddVersionKey "LegalCopyright" "MineRust"
 
-!define MUI_WELCOMEPAGE_TITLE "Установка MineRust"
-!define MUI_WELCOMEPAGE_TEXT "Лаунчер Minecraft Java Edition для Windows x64$\r$\nВерсия ${VERSION}$\r$\n$\r$\nПрограмма будет установлена для текущего пользователя в папку$\r$\n$INSTDIR$\r$\n$\r$\nМиры, файлы игры и настройки хранятся отдельно. Для установки не требуются права администратора."
+Var WelcomeTitle
+Var WelcomeText
+!define MUI_WELCOMEPAGE_TITLE "$WelcomeTitle"
+!define MUI_WELCOMEPAGE_TEXT "$WelcomeText"
 !insertmacro MUI_PAGE_WELCOME
 !define MUI_COMPONENTSPAGE_TEXT_TOP "Выберите, где создать ярлыки MineRust."
 !insertmacro MUI_PAGE_COMPONENTS
@@ -102,11 +104,38 @@ Function .onInit
       Quit
     ${EndIf}
     !insertmacro TakeLock
+    ; The original portable 0.1.0 does not own our mutex. Its updater
+    ; launches Setup just before closing the original window.
+  legacyRetry:
+    StrCpy $2 20
+  waitLegacy:
+    FindWindow $1 "Window Class" "MineRust"
+    StrCmp $1 0 detect
+    Sleep 100
+    IntOp $2 $2 - 1
+    IntCmp $2 0 legacyBusy waitLegacy waitLegacy
+  legacyBusy:
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Закройте предыдущую версию MineRust и повторите попытку." /SD IDCANCEL IDRETRY legacyRetry
+    SetErrorLevel 3
+    Quit
+  detect:
     ReadRegStr $0 HKCU "${KEY}" "DisplayVersion"
     StrCmp $0 "" fresh
+    ReadRegStr $1 HKCU "${KEY}" "InstallLocation"
+    StrCmp $1 "$INSTDIR" 0 conflict
+    StrCpy $WelcomeTitle "Обновление MineRust"
+    StrCpy $WelcomeText "Установлена версия $0. Она будет обновлена до ${VERSION} в той же папке.$\r$\n$\r$\n$INSTDIR$\r$\n$\r$\nИгры, миры, настройки и сохранённый вход останутся на месте."
     ${VersionCompare} "$0" "${VERSION}" $1
-    StrCmp $1 1 older allowed
+    StrCmp $1 1 older
+    StrCmp $1 0 0 shortcuts
+    StrCpy $WelcomeTitle "Повторная установка"
+    StrCpy $WelcomeText "MineRust ${VERSION} уже установлен. Мастер заменит файлы программы в той же папке.$\r$\n$\r$\n$INSTDIR$\r$\n$\r$\nИгры, миры и настройки останутся на месте."
+  shortcuts:
+    Call RestoreShortcutChoice
+    Goto allowed
   fresh:
+    StrCpy $WelcomeTitle "Установка MineRust"
+    StrCpy $WelcomeText "Лаунчер Minecraft Java Edition для Windows x64$\r$\nВерсия ${VERSION}$\r$\n$\r$\nПрограмма будет установлена для текущего пользователя в папку$\r$\n$INSTDIR$\r$\n$\r$\nМиры, файлы игры и настройки хранятся отдельно. Для установки не требуются права администратора."
     IfFileExists "$INSTDIR\MineRust.exe" conflict
     IfFileExists "$INSTDIR\Uninstall.exe" conflict allowed
   conflict:
@@ -139,10 +168,15 @@ Section "MineRust и ярлык в меню «Пуск»" Main
   WriteRegDWORD HKCU "${KEY}" "EstimatedSize" ${SIZE_KB}
 SectionEnd
 
-Section "Ярлык на рабочем столе" Desktop
+Section "Создать ярлык на рабочем столе" Desktop
   CreateShortcut "$DESKTOP\MineRust.lnk" "$INSTDIR\MineRust.exe" "" "$INSTDIR\MineRust.exe" 0
   WriteRegDWORD HKCU "${KEY}" "DesktopShortcut" 1
 SectionEnd
+
+Function RestoreShortcutChoice
+  IfFileExists "$DESKTOP\MineRust.lnk" +2
+    SectionSetFlags ${Desktop} 0
+FunctionEnd
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
   !insertmacro MUI_DESCRIPTION_TEXT ${Main} "Установить лаунчер и добавить MineRust в меню «Пуск»."

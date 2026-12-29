@@ -80,24 +80,65 @@ impl App {
         let path = &self.draft.java_path;
         let automatic = path.trim().is_empty();
         let same_path = self.prefs.java_path == *path;
-        let java = self
-            .plan
-            .as_ref()
-            .map(|plan| format!("Java {} x64", plan.version.java_version.major_version))
-            .unwrap_or_else(|| "Java x64".into());
+        use crate::java::Source;
+        let active = self.plan.as_ref().filter(|_| same_path);
+        let verified = active.is_some_and(|p| self.verified_java.as_ref() == Some(&p.java));
+        let present = verified
+            || active.is_some_and(|p| {
+                matches!(
+                    &p.java_source,
+                    Source::System(_) | Source::Managed { present: true, .. }
+                )
+            });
+        let install = automatic && !present;
         let title = row![
             section(CUP, "Среда Java"),
             space::horizontal(),
-            text(java).size(15).font(MED).color(MUTED)
+            text(
+                self.plan
+                    .as_ref()
+                    .map(|plan| format!(
+                        "Требуется Java {} x64",
+                        plan.version.java_version.major_version
+                    ))
+                    .unwrap_or_default()
+            )
+            .size(15)
+            .font(MED)
+            .color(MUTED)
         ]
         .align_y(Center);
-        let edit = text_input("Автоматически по версии игры", path)
+        let detected = active.filter(|_| automatic && present).map(|p| {
+            let path = p.java.to_string_lossy();
+            path.strip_prefix(r"\\?\").unwrap_or(&path).to_owned()
+        });
+        let placeholder = detected
+            .as_deref()
+            .unwrap_or("Автоматически по версии игры");
+        let edit = text_input(placeholder, path)
             .style(input)
             .padding(12)
             .size(15)
             .on_input_maybe(self.job.is_none().then_some(Message::EditJava));
+        let edit: Ui = if let Some(location) = detected {
+            tooltip(
+                edit,
+                container(
+                    text(location)
+                        .size(13)
+                        .wrapping(text::Wrapping::WordOrGlyph),
+                )
+                .max_width(500)
+                .padding(10)
+                .style(panel),
+                tooltip::Position::Top,
+            )
+            .into()
+        } else {
+            edit.into()
+        };
         let check = button(
-            text(if automatic {
+            text(if install {
                 "Установить Java"
             } else {
                 "Проверить Java"
@@ -107,13 +148,66 @@ impl App {
         )
         .padding([12, 18])
         .style(control)
-        .on_press_maybe(
-            (self.plan.is_some() && self.job.is_none() && same_path)
-                .then_some(Message::InstallJava),
-        );
+        .on_press_maybe((active.is_some() && self.job.is_none()).then_some(Message::InstallJava));
         let help: Ui = if automatic {
-            text("MineRust установит Java при запуске. Чтобы использовать свою версию, укажите путь к java.exe.")
-                .size(14).color(MUTED).into()
+            let note = match active.map(|p| &p.java_source) {
+                _ if !same_path => "Сохраните настройки для автоматического поиска.".into(),
+                _ if self.loading => "Ищем совместимую Java…".into(),
+                Some(Source::System(version)) => format!(
+                    "Системная Java {version} x64 · {}",
+                    if verified {
+                        "Проверена"
+                    } else {
+                        "Найдена"
+                    }
+                ),
+                Some(Source::Managed { .. }) if present => {
+                    if verified {
+                        "Java MineRust проверена.".into()
+                    } else {
+                        "Java найдена в папке MineRust.".into()
+                    }
+                }
+                Some(Source::Managed { other, .. }) if !other.is_empty() => format!(
+                    "Найдена Java {}. Совместимую версию установит MineRust.",
+                    other
+                        .iter()
+                        .take(4)
+                        .map(u32::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+                Some(Source::Managed { .. }) => {
+                    "Подходящая Java не найдена. MineRust установит её при запуске.".into()
+                }
+                _ => "Для поиска Java загрузите данные версии игры.".into(),
+            };
+            row![
+                text(note)
+                    .size(14)
+                    .width(Fill)
+                    .color(if present { OK } else { MUTED }),
+                button(
+                    row![
+                        accent(RELOAD, 15.),
+                        text("Повторить поиск").size(14).font(MED).color(GOLD)
+                    ]
+                    .spacing(7)
+                    .align_y(Center)
+                )
+                .style(ghost)
+                .padding(3)
+                .on_press_maybe(
+                    (self.job.is_none()
+                        && !self.loading
+                        && same_path
+                        && self.selected().is_some_and(|r| r.supported()))
+                    .then_some(Message::RescanJava)
+                )
+            ]
+            .align_y(Center)
+            .spacing(10)
+            .into()
         } else {
             let note = if same_path {
                 "Используется выбранный java.exe."
