@@ -89,22 +89,22 @@ fn candidates() -> Vec<PathBuf> {
 
 #[cfg(any(windows, test))]
 fn allowed(path: &std::path::Path) -> bool {
-    if !path.is_absolute()
-        || path.components().any(|part| {
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        let Some(Component::Prefix(prefix)) = path.components().next() else {
+            return false;
+        };
+        if !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)) {
+            return false;
+        }
+    }
+    path.is_absolute()
+        && !path.components().any(|part| {
             let name = part.as_os_str().to_string_lossy().to_ascii_lowercase();
             name.contains("launcher")
                 || matches!(name.as_str(), ".minecraft" | "minerust" | "prism")
         })
-    {
-        return false;
-    }
-    #[cfg(windows)]
-    {
-        use std::path::{Component, Prefix};
-        matches!(path.components().next(),Some(Component::Prefix(p)) if matches!(p.kind(),Prefix::Disk(_)|Prefix::VerbatimDisk(_)))
-    }
-    #[cfg(not(windows))]
-    true
 }
 
 #[cfg(any(windows, test))]
