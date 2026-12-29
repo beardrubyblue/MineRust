@@ -6,7 +6,7 @@ MineRust is a standalone Rust launcher for **vanilla Minecraft Java Edition on W
 
 **Development preview.** You can browse releases, inspect download sizes, and install or verify Java today. We have submitted MineRust for [Minecraft Services API review](https://help.minecraft.net/hc/en-us/articles/16254801392141-New-Java-Edition-Game-Service-API-Review-or-Application-Process). Approval is pending. Sign-in, ownership checks, installation, and game launch are implemented, but a full launch with a real account remains unverified.
 
-![MineRust on Windows with release 1.21.1, Java 21 and 4 GB of memory selected](docs/launcher.png)
+![MineRust on Windows with Minecraft 1.21.1 and a 4 GB memory limit](docs/launcher.png)
 
 ## Install on Windows x64
 
@@ -41,7 +41,7 @@ On Windows x64, MineRust checks [GitHub Releases](https://github.com/beardrubybl
 
 On the **Игра** (Play) or **Версии** (Versions) tab, open **Версия игры** (Game version) and type a release number. The current release appears first until you start typing. Use the arrow keys to navigate, Enter to select, or Esc to close the list. The launcher remembers your selection. In v0.1.2, click the refresh icon next to the search field in the [version picker](docs/version-picker.png) to fetch the latest list from Mojang.
 
-### Settings in the v0.1.2 development build
+### Launcher settings in [v0.1.2](docs/releases/v0.1.2.md)
 
 Preview [automatic memory](docs/memory.png), the [Java manager](docs/java-manager.png) and [window behavior](docs/behavior.png) with sample data.
 

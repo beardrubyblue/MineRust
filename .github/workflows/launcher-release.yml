@@ -51,10 +51,16 @@ jobs:
           cargo +stable test --locked -p minerust-launcher replace_running_windows_image -- --ignored
           if ($LASTEXITCODE) { exit 1 }
           ./packaging/windows/test-install.ps1
+          $notes = "docs/releases/v$env:LAUNCHER_VERSION.md"
+          if (Test-Path -LiteralPath $notes) {
+            Copy-Item -LiteralPath $notes -Destination 'target/installer/release-notes.md'
+          }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: launcher-x64
-          path: target/installer/${{ env.ASSET_NAME }}
+          path: |
+            target/installer/${{ env.ASSET_NAME }}
+            target/installer/release-notes.md
           if-no-files-found: error
           retention-days: 7
 
@@ -78,9 +84,12 @@ jobs:
           tag="$GITHUB_REF_NAME"
           repo="$GITHUB_REPOSITORY"
           digest="sha256:$(sha256sum "$ASSET_NAME" | cut -d ' ' -f 1)"
+          notes="Download [MineRust Setup for Windows x64](https://github.com/$repo/releases/download/$tag/$ASSET_NAME) and run the installer. Existing installations can update from the launcher. If you use v0.1.0, complete the setup wizard once."
+          if [[ -f release-notes.md ]]; then
+            notes+=$'\n\n'"$(cat release-notes.md)"
+          fi
           gh release create "$tag" "$ASSET_NAME#MineRust Setup · Windows x64" --repo "$repo" --verify-tag --draft \
-            --title "MineRust $tag" --generate-notes \
-            --notes "Download [MineRust Setup for Windows x64](https://github.com/$repo/releases/download/$tag/$ASSET_NAME) and run the installer. Existing installations can update from the launcher. If you use v0.1.0, complete the setup wizard once."
+            --title "MineRust $tag" --generate-notes --notes "$notes"
           gh api "repos/$repo/releases" | jq -e --arg tag "$tag" --arg name "$ASSET_NAME" --arg hash "$digest" '
             any(.[]; .tag_name == $tag and .draft and (.prerelease | not) and
               any(.assets[]; .name == $name and .state == "uploaded" and .digest == $hash))
