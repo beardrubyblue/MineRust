@@ -51,6 +51,10 @@ async fn render_previews() {
     let load = app.load();
     run_task(&mut app, load).await;
     let snapshot = |app: &App, name: &str| render(app, &destination, name, 1040, 654);
+    app.memory = Memory {
+        total: 16 << 30,
+        available: 9 << 30,
+    };
     snapshot(&app, "home");
     render(&app, &destination, "small", 840, 540);
     {
@@ -118,8 +122,15 @@ async fn render_previews() {
         arch: "x64",
         origin: crate::java::Origin::External,
     }];
-    app.runtimes.status = Some("Поиск на дисках завершён");
+    app.runtimes.status = Some("Поиск завершён за 1,26 с".into());
+    app.runtimes.full = true;
     snapshot(&app, "java-manager");
+    render(&app, &destination, "java-small", 840, 540);
+    app.runtimes.show_downloads = true;
+    app.runtimes.edit_path = true;
+    snapshot(&app, "java-expanded");
+    app.runtimes.show_downloads = false;
+    app.runtimes.edit_path = false;
     app.select_java(app.runtimes.rows[0].exe.clone()).unwrap();
     snapshot(&app, "java-choice");
     app.draft = app.prefs.clone();

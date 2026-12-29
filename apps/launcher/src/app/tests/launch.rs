@@ -116,9 +116,40 @@ async fn local_scan_does_not_depend_on_the_catalog_and_can_be_stopped() {
     let _ = app.update(stop);
     assert!(app.runtimes.search.is_none());
     let _ = app.update(Message::JavaScanned(2, true));
-    assert_eq!(app.runtimes.status, Some("Поиск остановлен"));
+    assert_eq!(app.runtimes.status.as_deref(), Some("Поиск остановлен"));
     assert!(app.prefs.java_path.is_empty() && app.draft.java_path.is_empty());
     assert!(!dir.path().join("settings.toml").exists());
+}
+
+#[test]
+fn java_details_open_without_changing_the_selection_or_starting_an_install() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = sample(dir.path());
+    app.page = Page::Settings;
+    app.section = Section::Java;
+    let click = |app: &mut App, label| {
+        let [message] = click_label(app, Size::new(840., 540.), label)
+            .try_into()
+            .unwrap();
+        let _ = app.update(message);
+    };
+    click(&mut app, "Указать путь");
+    assert!(app.runtimes.edit_path);
+    click(&mut app, "Скрыть путь");
+    assert!(!app.runtimes.edit_path);
+    click(&mut app, "Java от Mojang");
+    assert!(app.runtimes.show_downloads);
+    for (major, title) in [(17, "Установить Java 17"), (21, "Установить Java 21")]
+    {
+        assert!(
+            matches!(click_label(&app, Size::new(1040.,654.), title).as_slice(),
+            [Message::ManageJava(v)] if *v == major)
+        );
+    }
+    click(&mut app, "Java от Mojang");
+    assert!(!app.runtimes.show_downloads);
+    assert_eq!(app.draft, app.prefs);
+    assert!(app.job.is_none());
 }
 
 #[cfg(windows)]
@@ -228,9 +259,7 @@ fn automatic_java_settings_offer_a_check_for_system_and_installed_runtimes() {
             [Message::InstallJava]
         ));
     }
-    let [msg] = click_label(&app, size, "Повторить поиск")
-        .try_into()
-        .unwrap();
+    let [msg] = click_label(&app, size, "Быстрый поиск").try_into().unwrap();
     assert!(matches!(msg, Message::RescanJava));
     let _ = app.update(msg);
     assert!(app.loading && app.plan.is_none() && app.fallback.is_some());

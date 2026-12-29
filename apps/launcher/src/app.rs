@@ -91,6 +91,9 @@ enum Message {
     RefreshMemory,
     EditId(String),
     EditJava(String),
+    ToggleJavaPath,
+    ToggleJavaDownloads,
+    AutoJava,
     Memory(u32),
     Save(bool),
     Folder,
@@ -477,6 +480,33 @@ impl App {
                 self.runtimes.stop();
             }
             Message::SelectJava(exe) => self.select_java(exe)?,
+            Message::ToggleJavaPath => {
+                self.runtimes.edit_path = !self.runtimes.edit_path;
+                if self.runtimes.edit_path {
+                    use iced::widget::operation;
+                    return Ok(Task::batch([
+                        operation::snap_to("settings-form", operation::RelativeOffset::START),
+                        operation::focus("java-path"),
+                    ]));
+                }
+            }
+            Message::ToggleJavaDownloads => {
+                self.runtimes.show_downloads = !self.runtimes.show_downloads;
+                if self.runtimes.show_downloads {
+                    use iced::widget::operation;
+                    return Ok(operation::snap_to(
+                        "settings-form",
+                        operation::RelativeOffset::END,
+                    ));
+                }
+            }
+            Message::AutoJava => {
+                self.draft.java_path.clear();
+                self.draft.java_major = None;
+                self.runtimes.edit_path = false;
+                self.error = None;
+                self.notice = None;
+            }
             Message::EditJava(path) => {
                 self.draft.java_path = path;
                 self.draft.java_major = None;
@@ -632,6 +662,7 @@ impl App {
                 if page == Page::Settings {
                     self.memory = Memory::read();
                     self.section = Section::Memory;
+                    self.runtimes.edit_path = false;
                 }
                 self.error = None;
                 self.notice = None;

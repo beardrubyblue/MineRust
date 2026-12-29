@@ -77,9 +77,9 @@ impl App {
                     .width(Fill)
                     .style(move |_| {
                         container::background(if event.level == Level::Error {
-                            color!(0x312229)
+                            color!(0x29191c)
                         } else {
-                            color!(0x171e2b)
+                            PANEL
                         })
                     }),
                 separator()

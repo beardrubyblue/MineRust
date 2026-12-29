@@ -12,23 +12,23 @@ fn screen<'a>(content: impl Into<Ui<'a>>) -> Ui<'a> {
 }
 
 fn heading(title: &'static str) -> Ui<'static> {
-    text(title).size(30).font(BOLD).into()
+    text(title).size(25).font(BOLD).into()
 }
 
 impl App {
     fn switch(&self, key: OptionKey, value: bool, enabled: bool) -> Ui<'static> {
         let enabled = enabled && self.job.is_none();
         toggler(value)
-            .size(22)
+            .size(19)
             .on_toggle_maybe(enabled.then_some(move |value| Message::Toggle(key, value)))
             .style(move |theme, status| {
                 let mut style = toggler::default(theme, status);
                 let hover = matches!(status, toggler::Status::Hovered { .. });
                 style.background = match (value && enabled, hover) {
-                    (true, true) => color!(0xffce98),
-                    (true, false) => GOLD,
-                    (false, true) => color!(0x536580),
-                    _ => color!(0x39465d),
+                    (true, true) => color!(0xd4d4d8),
+                    (true, false) => ACCENT,
+                    (false, true) => color!(0x52525b),
+                    _ => color!(0x3f3f46),
                 }
                 .into();
                 style.foreground = if !enabled {
@@ -48,7 +48,7 @@ impl App {
         let option = |key, value, enabled, title: &'static str, desc: &'static str| {
             row![
                 column![
-                    text(title).size(16).font(MED),
+                    text(title).size(15).font(MED),
                     text(desc).size(13).color(MUTED)
                 ]
                 .width(Fill)
@@ -65,7 +65,7 @@ impl App {
                 prefs.minimize_on_launch,
                 true,
                 "Сворачивать при запуске игры",
-                "После запуска Minecraft окно свернётся на панель задач."
+                "MineRust останется на панели задач."
             ),
             separator(),
             option(
@@ -73,10 +73,10 @@ impl App {
                 prefs.restore_on_exit,
                 true,
                 "Возвращать окно после игры",
-                "При ошибке запуска окно вернётся в любом случае."
+                "При ошибке окно всегда открывается с описанием проблемы."
             ),
         ]
-        .spacing(8);
+        .spacing(13);
         if cfg!(windows) {
             rows = rows
                 .push(separator())
@@ -84,8 +84,8 @@ impl App {
                     OptionKey::Tray,
                     prefs.close_to_tray,
                     true,
-                    "Закрывать в трей",
-                    "Кнопка × скроет окно. Открыть MineRust или выйти можно через значок в трее.",
+                    "Скрывать в трей при закрытии",
+                    "Нажмите на значок в трее, чтобы открыть окно или выйти.",
                 ))
                 .push(separator())
                 .push(option(
@@ -93,10 +93,10 @@ impl App {
                     prefs.remember_window,
                     true,
                     "Запоминать размер и положение",
-                    "При следующем запуске окно откроется на прежнем месте.",
+                    "При следующем запуске окно откроется на том же месте.",
                 ));
         }
-        container(rows).padding([12, 20]).style(panel).into()
+        container(rows).padding([16, 20]).style(panel).into()
     }
 
     fn memory(&self) -> Ui<'_> {
@@ -129,21 +129,16 @@ impl App {
             .height(22)
             .style(|theme, status| {
                 let mut style = slider::default(theme, status).with_circular_handle(8);
-                style.rail.backgrounds = (GOLD.into(), LINE.into());
-                style.rail.width = 5.;
+                style.rail.backgrounds = (ACCENT.into(), LINE.into());
+                style.rail.width = 4.;
                 style.rail.border = Border::default().rounded(3);
-                style.handle.background = GOLD.into();
-                style.handle.border_color = color!(0xffce98);
+                style.handle.background = ACCENT.into();
+                style.handle.border_color = color!(0xd4d4d8);
                 style.handle.border_width = 1.;
                 style
             });
         let auto = self.draft.auto_memory;
         let ram = self.memory;
-        let stats = |name: &'static str, value: String, color| {
-            column![label(name), text(value).size(23).font(BOLD).color(color)]
-                .spacing(2)
-                .width(Fill)
-        };
         let gb = |value| {
             if ram.total == 0 {
                 "—".into()
@@ -151,22 +146,42 @@ impl App {
                 format!("{:.1} ГБ", value as f64 / (1_u64 << 30) as f64).replace('.', ",")
             }
         };
+        let limit = ram.limit(&self.draft);
+        let metric = |name: &'static str, value: String| {
+            column![label(name), text(value).size(23).font(MED)]
+                .spacing(4)
+                .width(Fill)
+        };
+        let metrics = row![
+            metric("Лимит игры", format!("{limit} ГБ")),
+            divider(36.),
+            metric("Доступно сейчас", gb(ram.available)),
+            divider(36.),
+            metric("Всего на ПК", gb(ram.total))
+        ]
+        .spacing(26)
+        .align_y(Center);
+        let help = if auto {
+            "MineRust подберёт лимит перед запуском игры.".to_owned()
+        } else {
+            format!("Рекомендуемый лимит сейчас — {} ГБ.", ram.recommended())
+        };
         let mut rows = column![
-            row![
-                stats("Всего на ПК", gb(ram.total), FG), divider(38.),
-                stats("Доступно сейчас", gb(ram.available), FG), divider(38.),
-                stats("Лимит игры", format!("{} ГБ", ram.limit(&self.draft)), GOLD)
-            ].spacing(26).align_y(Center),
+            metrics,
             separator(),
             row![
                 column![
-                    text("Подбирать память автоматически").size(16).font(MED),
-                    text(format!("Перед запуском MineRust проверит свободную память. Сейчас рекомендуем {} ГБ.", ram.recommended()))
-                        .size(13).color(MUTED)
-                ].width(Fill).spacing(3),
+                    text("Подбирать память автоматически").size(15).font(MED),
+                    text(help).size(13).color(MUTED)
+                ]
+                .width(Fill)
+                .spacing(3),
                 self.switch(OptionKey::AutoMemory, auto, true)
-            ].align_y(Center).spacing(10)
-        ].spacing(14);
+            ]
+            .align_y(Center)
+            .spacing(10)
+        ]
+        .spacing(20);
         if !auto {
             rows = rows.push(
                 row![label("1 ГБ"), slider, label("16 ГБ"), buttons]
@@ -174,42 +189,33 @@ impl App {
                     .spacing(18),
             );
         }
-        let warning = ram.warning(&self.draft);
-        let note = warning.unwrap_or(
-            "Лимит задаёт максимум для Java. Игра будет занимать память по мере необходимости.",
-        );
-        rows = rows.push(
-            row![
-                dot(if warning.is_some() { GOLD } else { OK }),
-                text(note)
-                    .size(14)
-                    .color(if warning.is_some() { GOLD } else { MUTED })
-                    .width(Fill)
-            ]
-            .align_y(Center)
-            .spacing(8),
-        );
-        container(rows).padding([18, 20]).style(panel).into()
+        if let Some(warning) = ram.warning(&self.draft) {
+            rows = rows.push(
+                row![dot(WARN), text(warning).size(13).color(WARN).width(Fill)]
+                    .align_y(Center)
+                    .spacing(8),
+            );
+        }
+        container(rows).padding(20).style(panel).into()
     }
-
     fn settings_tab(&self, section: Section, glyph: &str, name: &'static str) -> Ui<'static> {
         let active = section == self.section;
         let symbol = if active {
-            accent(glyph, 18.)
+            accent(glyph, 16.)
         } else {
-            icon(glyph, 18.)
+            icon(glyph, 16.)
         };
         button(
-            row![symbol, text(name).size(15).font(MED)]
+            row![symbol, text(name).size(14).font(MED)]
                 .align_y(Center)
                 .spacing(8),
         )
-        .padding([8, 14])
+        .padding([7, 13])
         .style(move |theme, status| {
             let mut style = ghost(theme, status);
             if active {
-                style.background = Some(color!(0x342b26).into());
-                style.text_color = GOLD;
+                style.background = Some(color!(0x353539).into());
+                style.text_color = ACCENT;
             }
             style
         })
@@ -224,13 +230,21 @@ impl App {
             self.update_controls()
         ]
         .align_y(Center);
-        let tabs = row![
-            self.settings_tab(Section::Memory, MEMORY, "Память"),
-            self.settings_tab(Section::Java, CUP, "Менеджер Java"),
-            self.settings_tab(Section::Window, SETTINGS, "Поведение окна"),
-        ]
-        .align_y(Center)
-        .spacing(6);
+        let tabs = container(
+            row![
+                self.settings_tab(Section::Memory, MEMORY, "Память"),
+                self.settings_tab(Section::Java, CUP, "Менеджер Java"),
+                self.settings_tab(Section::Window, SETTINGS, "Поведение окна"),
+            ]
+            .align_y(Center)
+            .spacing(3),
+        )
+        .padding(3)
+        .style(|_| container::Style {
+            background: Some(SUBTLE.into()),
+            border: Border::default().rounded(9),
+            ..Default::default()
+        });
         let form = match self.section {
             Section::Memory => self.memory(),
             Section::Java => self.java_settings(),
@@ -239,7 +253,7 @@ impl App {
         let account = button(
             row![
                 icon(MS, 16.),
-                text("Аккаунт Microsoft").size(15).font(MED),
+                text("Аккаунт Microsoft").size(14).font(MED),
                 icon(NEXT, 16.)
             ]
             .align_y(Center)
@@ -251,12 +265,12 @@ impl App {
         let actions = row![
             account,
             space::horizontal(),
-            button(text("Отмена").size(15).font(MED))
-                .padding([11, 19])
+            button(text("Отмена").size(14).font(MED))
+                .padding([9, 15])
                 .style(ghost)
                 .on_press_maybe(self.job.is_none().then_some(Message::Go(Page::Home))),
-            button(text("Сохранить").size(15).font(BOLD))
-                .padding([11, 23])
+            button(text("Сохранить").size(14).font(MED))
+                .padding([9, 18])
                 .style(primary)
                 .on_press_maybe(self.job.is_none().then_some(Message::Save(false)))
         ]
@@ -270,11 +284,17 @@ impl App {
         }
         column![
             separator(),
-            space().height(12),
-            area(column![top, tabs].spacing(8).into()),
-            space().height(12),
+            space().height(18),
+            area(column![top, tabs].spacing(14).into()),
+            space().height(16),
             scrollable(area(form)).height(Fill).id("settings-form"),
-            area(container(actions).padding(padding::vertical(10)).into()),
+            area(
+                column![
+                    separator(),
+                    container(actions).padding(padding::vertical(12))
+                ]
+                .into()
+            ),
         ]
         .height(Fill)
         .into()
@@ -294,7 +314,7 @@ impl App {
                 .spacing(10),
             );
         } else if self.prefs.client_id.is_empty() {
-            info = info.push(row![dot(GOLD),text("Вход в этой сборке пока не настроен").font(MED).size(18)]
+            info = info.push(row![dot(WARN),text("Вход в этой сборке пока не настроен").font(MED).size(18)]
                     .align_y(Center).spacing(10))
                 .push(text("Разработчику нужно подключить MineRust к сервисам Microsoft и Minecraft. Игроку достаточно личного аккаунта с доступом к Java Edition.").size(15).color(MUTED));
         } else {

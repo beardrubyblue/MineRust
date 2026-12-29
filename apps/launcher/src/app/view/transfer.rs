@@ -37,9 +37,9 @@ impl App {
             "Загрузка"
         };
         let title = row![
-            dot(if info.paused { MUTED } else { GOLD }),
-            text(subject).size(16).font(BOLD),
-            text(percent).size(16).font(BOLD).color(GOLD),
+            dot(if info.paused { MUTED } else { ACCENT }),
+            text(subject).size(16).font(MED),
+            text(percent).size(16).font(MED).color(ACCENT),
             text(label).size(14).color(MUTED)
         ]
         .spacing(10)
@@ -86,7 +86,7 @@ impl App {
             .girth(4)
             .style(move |_| progress_bar::Style {
                 background: LINE.into(),
-                bar: if info.paused { MUTED } else { GOLD }.into(),
+                bar: if info.paused { MUTED } else { ACCENT }.into(),
                 border: Border::default(),
             });
         column![

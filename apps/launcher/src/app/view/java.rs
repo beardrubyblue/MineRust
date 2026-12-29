@@ -34,9 +34,7 @@ impl App {
         let install = automatic && !present;
         let note = match active.map(|p| &p.java_source) {
             _ if !same && verified => "Java проверена. Сохраните выбор для запуска игры.".into(),
-            _ if !same && local.is_some() => {
-                "Проверка запустит выбранную Java без запуска игры.".into()
-            }
+            _ if !same && local.is_some() => "Выбрана вручную. Проверка запустит java.exe.".into(),
             _ if !same && automatic => "Сохраните настройки для автоматического выбора.".into(),
             _ if !same => "Сохраните выбор перед проверкой Java.".into(),
             _ if other_major => format!(
@@ -52,41 +50,21 @@ impl App {
                 "Найдена Java {}. Подходящую версию установит MineRust.",
                 other[0]
             ),
-            Some(Source::Managed { .. }) => {
-                "При запуске MineRust установит подходящую Java от Mojang.".into()
-            }
+            Some(Source::Managed { .. }) => "Подходящая Java установится при запуске игры.".into(),
             Some(Source::Manual) => "Используется выбранный java.exe.".into(),
             _ if self.loading => "Уточняем требования игры…".into(),
             _ => "Для проверки совместимости обновите каталог Mojang.".into(),
         };
-        let title = row![
-            accent(CUP, 19.),
+        let mut title = row![
             text(format!("Minecraft {}", self.prefs.version))
                 .font(MED)
-                .size(17),
-            space::horizontal(),
-            text(
-                self.required_java()
-                    .map(|major| format!("Требуется Java {major} x64"))
-                    .unwrap_or_default()
-            )
-            .size(14)
-            .color(MUTED)
-            .font(MED)
+                .size(16),
         ]
         .spacing(10)
         .align_y(Center);
-        let detected = self.active_java_path().filter(|_| present);
-        let edit = text_input(
-            detected
-                .as_deref()
-                .unwrap_or("Автоматически или укажите путь к java.exe"),
-            path,
-        )
-        .style(input)
-        .padding(10)
-        .size(14)
-        .on_input_maybe(self.job.is_none().then_some(Message::EditJava));
+        if let Some(major) = self.required_java() {
+            title = title.push(badge(format!("Java {major} x64")));
+        }
         let check = small(
             if install {
                 "Установить Java"
@@ -101,39 +79,43 @@ impl App {
                 local.map(|_| Message::ProbeJava)
             },
         );
-        let (caption, message) = if path.is_empty() {
-            ("Повторить поиск", Message::RescanJava)
-        } else {
-            ("Выбирать автоматически", Message::EditJava(String::new()))
-        };
-        let help = row![
-            text(note)
-                .size(13)
-                .width(Fill)
-                .color(if verified { OK } else { MUTED }),
-            button(
-                row![
-                    accent(RELOAD, 14.),
-                    text(caption).size(13).font(MED).color(GOLD)
-                ]
-                .align_y(Center)
-                .spacing(6)
-            )
-            .style(ghost)
-            .padding(3)
-            .on_press_maybe(
-                (self.job.is_none() && (!path.is_empty() || self.runtimes.search.is_none()))
-                    .then_some(message)
-            )
+        let editing = self.runtimes.edit_path;
+        let mut actions = row![].spacing(6).align_y(Center);
+        if !path.is_empty() {
+            actions = actions.push(
+                button(text("Выбирать автоматически").size(13).font(MED))
+                    .style(ghost)
+                    .padding([7, 9])
+                    .on_press_maybe(self.job.is_none().then_some(Message::AutoJava)),
+            );
+        }
+        actions = actions.push(check);
+        let info = column![
+            title,
+            text(note).size(13).color(if verified { OK } else { MUTED })
         ]
-        .spacing(6)
-        .align_y(Center);
-        container(column![title, row![edit, check].spacing(10).align_y(Center), help].spacing(8))
-            .style(panel)
-            .padding([12, 16])
-            .into()
+        .width(Fill)
+        .spacing(6);
+        let mut body = column![row![info, actions].spacing(12).align_y(Center)].spacing(12);
+        if editing {
+            body = body.push(
+                text_input("Полный путь к java.exe", path)
+                    .id("java-path")
+                    .style(input)
+                    .padding(10)
+                    .size(14)
+                    .on_input_maybe(self.job.is_none().then_some(Message::EditJava)),
+            );
+        } else if !path.is_empty() && !self.runtimes.rows.iter().any(|r| r.path() == *path) {
+            body = body.push(
+                text(path)
+                    .size(13)
+                    .color(MUTED)
+                    .wrapping(text::Wrapping::WordOrGlyph),
+            );
+        }
+        body.into()
     }
-
     fn runtime_row(&self, runtime: &Runtime, active: Option<&str>) -> Ui<'_> {
         let path = runtime.path();
         let selected = if self.draft.java_path.is_empty() {
@@ -156,7 +138,7 @@ impl App {
                 text(format!("Java {}  ·  {}", runtime.version, runtime.arch))
                     .size(15)
                     .font(MED),
-                text(source).size(13).color(MUTED)
+                badge(source)
             ]
             .align_y(Center)
             .spacing(9),
@@ -193,86 +175,133 @@ impl App {
     pub(super) fn java_settings(&self) -> Ui<'_> {
         let manager = &self.runtimes;
         let count = manager.rows.len();
-        let (status, scan) = match &manager.search {
-            Some(search) if manager.full => (
-                format!("Проверено папок · {}", search.count()),
-                small("Остановить", Some(Message::StopScan)),
-            ),
-            Some(_) => (
-                "Ищем в системе и MineRust…".to_owned(),
-                small("Поиск на ПК", None),
-            ),
-            None => (
-                manager.status.unwrap_or("Система и MineRust").to_owned(),
-                small(
-                    "Поиск на ПК",
-                    self.job.is_none().then_some(Message::ScanDisks),
-                ),
-            ),
+        let idle = self.job.is_none();
+        let stopped = manager.search.is_none();
+        let busy = !stopped && manager.full;
+        let scan = if busy {
+            small("Остановить", Some(Message::StopScan))
+        } else {
+            button(
+                row![accent(FIND, 15.), text("Поиск на ПК").font(MED).size(14)]
+                    .align_y(Center)
+                    .spacing(7),
+            )
+            .style(control)
+            .padding([8, 12])
+            .on_press_maybe((idle && stopped).then_some(Message::ScanDisks))
+            .into()
+        };
+        let rescan = button(
+            row![icon(RELOAD, 15.), text("Быстрый поиск").size(13).font(MED)]
+                .align_y(Center)
+                .spacing(7),
+        )
+        .style(ghost)
+        .padding(8)
+        .on_press_maybe((idle && stopped).then_some(Message::RescanJava));
+        let status = match &manager.search {
+            Some(worker) if manager.full => format!("Проверено папок · {}", worker.count()),
+            Some(_) => "Проверяем системные папки…".into(),
+            None if count == 0 && !manager.full => {
+                "Проверьте остальные диски или укажите путь вручную.".into()
+            }
+            None => manager.status.clone().unwrap_or_default(),
         };
         let mut list = column![
             row![
-                text(format!("Найдено · {count}")).font(MED).size(17),
-                text(status).size(13).color(MUTED),
+                text("Локальные среды").font(MED).size(16),
+                badge(count.to_string()),
                 space::horizontal(),
+                rescan,
                 scan
             ]
             .align_y(Center)
-            .spacing(12)
+            .spacing(10)
         ]
-        .spacing(12);
+        .spacing(9);
         let active = self.active_java_path();
         for runtime in &manager.rows {
             list = list
                 .push(separator())
                 .push(self.runtime_row(runtime, active.as_deref()));
         }
-        let info = if manager.search.is_some() && manager.full {
-            "Поиск идёт в фоне. Можно перейти на другую вкладку."
-        } else {
-            "Поиск на ПК проверяет локальные диски. Java из других лаунчеров можно выбрать только вручную."
-        };
-        list = list.push(text(info).size(13).color(MUTED));
-        let mut versions = vec![17, 21];
-        if let Some(major) = self.required_java()
-            && !versions.contains(&major)
-        {
-            versions.push(major);
-        }
-        let mut actions = row![].align_y(Center).spacing(8);
-        for major in versions {
-            let present = manager
-                .rows
-                .iter()
-                .any(|r| r.major == major && r.origin == Origin::Managed);
-            let name = if present {
-                "Восстановить"
+        let path = button(
+            text(if manager.edit_path {
+                "Скрыть путь"
             } else {
-                "Установить"
-            };
-            actions = actions.push(small(
-                format!("{name} Java {major}"),
-                self.job.is_none().then_some(Message::ManageJava(major)),
-            ));
-        }
-        let official = row![
-            column![
-                text("Java от Mojang").size(16).font(MED),
-                text("Только в папке MineRust").size(13).color(MUTED)
+                "Указать путь"
+            })
+            .size(13)
+            .font(MED),
+        )
+        .style(ghost)
+        .padding([5, 8])
+        .on_press_maybe(idle.then_some(Message::ToggleJavaPath));
+        list =
+            list.push(row![text(status).size(13).color(MUTED).width(Fill), path].align_y(Center));
+        let open = manager.show_downloads;
+        let toggle = button(
+            row![
+                icon(CUP, 17.),
+                text("Java от Mojang").size(14).font(MED),
+                space::horizontal(),
+                icon(if open { UP } else { DOWN }, 16.)
             ]
-            .spacing(2)
-            .width(Fill),
-            actions,
-        ]
-        .spacing(8)
-        .align_y(Center);
+            .align_y(Center)
+            .spacing(9),
+        )
+        .padding([9, 14])
+        .style(ghost)
+        .on_press_maybe(idle.then_some(Message::ToggleJavaDownloads));
+        let mut official = column![toggle].spacing(6);
+        if open {
+            let mut versions = vec![17, 21];
+            if let Some(major) = self.required_java()
+                && !versions.contains(&major)
+            {
+                versions.push(major);
+            }
+            let mut actions = row![].align_y(Center).spacing(8);
+            for major in versions {
+                let present = manager
+                    .rows
+                    .iter()
+                    .any(|r| r.major == major && r.origin == Origin::Managed);
+                let name = if present {
+                    "Восстановить"
+                } else {
+                    "Установить"
+                };
+                actions = actions.push(small(
+                    format!("{name} Java {major}"),
+                    self.job.is_none().then_some(Message::ManageJava(major)),
+                ));
+            }
+            official = official.push(
+                container(
+                    row![
+                        text("Установка в папку MineRust")
+                            .size(13)
+                            .color(MUTED)
+                            .width(Fill),
+                        actions
+                    ]
+                    .spacing(10)
+                    .align_y(Center),
+                )
+                .padding(padding::horizontal(14).bottom(14)),
+            );
+        }
         column![
-            self.java_choice(),
-            container(list).style(panel).padding([10, 16]).width(Fill),
-            container(official)
+            container(self.java_choice())
                 .style(panel)
-                .padding([9, 16])
+                .padding([14, 18])
                 .width(Fill),
+            container(list)
+                .style(panel)
+                .padding(padding::horizontal(18).top(12).bottom(8))
+                .width(Fill),
+            container(official).style(panel).padding(3).width(Fill),
         ]
         .spacing(10)
         .into()

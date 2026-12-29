@@ -8,20 +8,19 @@ pub(super) const COPY: &str = r#"<rect x="8" y="8" width="13" height="13" rx="2"
 pub(super) const LIBRARY: &str =
     r#"<path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/>"#;
 pub(super) const DOWNLOAD: &str =
-    r##"<path stroke="#28180c" stroke-width="2.2" d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/>"##;
+    r##"<path stroke="#18181b" stroke-width="2.2" d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/>"##;
 pub(super) const TRASH: &str = r#"<path d="M3 6h18M9 6V3h6v3m-10 0 1 14h12l1-14m-9 4v6m4-6v6"/>"#;
 pub(super) const MARK: &str = r##"<path fill="#ffce88" d="M12 0 23 6 12 12 1 6Z"/><path fill="#ff9752" d="M1 7 11.5 13v11L1 18Z"/><path fill="#e46139" d="M12.5 13 23 7v11l-10.5 6Z"/><path fill="#10141e" d="m4 10 5 2.8v5L7 16.7v-2l-1-.55v2L4 15Z"/>"##;
 pub(super) const FOLDER: &str = r#"<path d="M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><path d="M3 10h18"/>"#;
 pub(super) const SETTINGS: &str = r#"<path d="M4 7h3m5 0h8M4 17h8m5 0h3"/><circle cx="9.5" cy="7" r="2.5"/><circle cx="14.5" cy="17" r="2.5"/>"#;
 pub(super) const MS: &str = r##"<path fill="#f35325" d="M1 1h10v10H1Z"/><path fill="#81bc06" d="M13 1h10v10H13Z"/><path fill="#05a6f0" d="M1 13h10v10H1Z"/><path fill="#ffba08" d="M13 13h10v10H13Z"/>"##;
 pub(super) const PLAY: &str =
-    r##"<path d="M5 4Q5 1 8 3L21 11Q23 12 21 13L8 21Q5 23 5 20Z" fill="#251a14"/>"##;
+    r##"<path d="M5 4Q5 1 8 3L21 11Q23 12 21 13L8 21Q5 23 5 20Z" fill="#18181b"/>"##;
 pub(super) const RELOAD: &str = r#"<path d="M20 5v6h-6m6 0a8 8 0 1 0-1.6 6"/>"#;
 pub(super) const BACK: &str = r#"<path d="m11 5-7 7 7 7M4 12h16"/>"#;
 pub(super) const MEMORY: &str = r#"<rect x="5" y="5" width="14" height="14" rx="3"/><path d="M9 2v3m6-3v3m-6 14v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/><rect x="9" y="9" width="6" height="6" rx="1"/>"#;
 pub(super) const CUP: &str = r#"<path d="M4 10h13v4a6 6 0 0 1-6 6h-1a6 6 0 0 1-6-6Zm13 0h2a3 3 0 0 1 0 6h-2M7 6V3m4 3V3m4 3V3"/>"#;
 
-pub(super) const PAD: &str = r#"<path d="M7.5 5.5h9c2.8 0 3.8 2.8 4.7 7.5.9 5.3-.1 6-1.6 6-2 0-3.3-3.6-5.8-3.6h-3.6C7.7 15.4 6.4 19 4.4 19c-1.5 0-2.5-.7-1.6-6 .9-4.7 1.9-7.5 4.7-7.5Z"/><path d="M6 10.6h4m-2-2v4m7-1.1h.3m2-2.2h.3"/>"#;
 pub(super) const DOWN: &str = r#"<path d="m6 9 6 6 6-6"/>"#;
 pub(super) const UP: &str = r#"<path d="m6 15 6-6 6 6"/>"#;
 pub(super) const NEXT: &str = r#"<path d="m9 6 6 6-6 6"/>"#;
@@ -54,11 +53,11 @@ pub(super) const LAND: &str = r##"
 </g>"##;
 
 pub(super) fn icon(body: &str, size: f32) -> Ui<'static> {
-    stroke_icon(body, size, "#bac5d9")
+    stroke_icon(body, size, "#b4b4bd")
 }
 
 pub(super) fn accent(body: &str, size: f32) -> Ui<'static> {
-    stroke_icon(body, size, "#ffb56a")
+    stroke_icon(body, size, "#fafafa")
 }
 
 fn stroke_icon(body: &str, size: f32, stroke: &str) -> Ui<'static> {

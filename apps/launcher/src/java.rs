@@ -238,9 +238,29 @@ mod tests {
         );
         assert!(!allowed(std::path::Path::new("bin/java.exe")));
         let scan = Search::default();
-        scan.walk(vec![temp.path().into()], Origin::External, None);
+        scan.walk(vec![temp.path().into()], Origin::External, &[]);
         let rows = scan.drain();
         assert_eq!(rows.len(), 4);
+        let parallel = Search::default();
+        parallel.parallel(vec![temp.path().into()], &[]);
+        let paths = |values: &[Runtime]| {
+            values
+                .iter()
+                .map(|r| r.exe.clone())
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        assert_eq!(paths(&rows), paths(&parallel.drain()));
+        assert_eq!(scan.count(), parallel.count());
+        // Simulate a manual scan that checked this launcher first. The second
+        // pass must keep searching other directories without revisiting it.
+        let first = temp.path().join("PrismLauncher");
+        let ordered = Search::default();
+        ordered.walk(vec![first.clone()], Origin::External, &[]);
+        ordered.parallel(vec![temp.path().into()], &[first]);
+        let all = ordered.drain();
+        assert_eq!(paths(&rows), paths(&all));
+        assert_eq!(rows.len(), all.len());
+        assert_eq!(scan.count(), ordered.count());
         let prism = rows
             .iter()
             .find(|r| r.path().contains("PrismLauncher"))
@@ -251,7 +271,7 @@ mod tests {
         assert!(select([prism.exe.clone()], 21).selected.is_none());
         let stopped = Search::default();
         stopped.cancel();
-        stopped.walk(vec![temp.path().into()], Origin::External, None);
+        stopped.parallel(vec![temp.path().into()], &[]);
         assert_eq!(stopped.count(), 0);
     }
 
@@ -261,8 +281,21 @@ mod tests {
     fn scan_local_disks() {
         let dir = tempfile::tempdir().unwrap();
         let scan = Search::default();
-        scan.run(dir.path(), true, vec![]);
-        let rows = scan.drain();
+        let start = std::time::Instant::now();
+        let mut rows = vec![];
+        std::thread::scope(|s| {
+            let task = s.spawn(|| scan.run(dir.path(), true, vec![]));
+            while !task.is_finished() {
+                let batch = scan.drain();
+                if rows.is_empty() && !batch.is_empty() {
+                    eprintln!("First result available at {:?}", start.elapsed());
+                }
+                rows.extend(batch);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        });
+        rows.extend(scan.drain());
+        eprintln!("Full disk scan in {:?}", start.elapsed());
         let prism = rows
             .iter()
             .filter(|r| r.path().to_ascii_lowercase().contains("prismlauncher"))

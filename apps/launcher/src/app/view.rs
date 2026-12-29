@@ -31,16 +31,20 @@ const MED: Font = Font {
     ..FONT
 };
 
-pub const BG: Color = color!(0x10141e);
-pub const FG: Color = color!(0xf6f7fb);
-const MUTED: Color = color!(0xadb9cf);
-const PANEL: Color = color!(0x1b2230);
-const LINE: Color = color!(0x2d3749);
-const GOLD: Color = color!(0xffb56a);
-const INK: Color = color!(0x28180c);
-const OK: Color = color!(0x66dbb0);
-const ERROR: Color = color!(0xff9d95);
-const EDGE: f32 = 32.;
+// Shared neutral surfaces, foregrounds and states for every launcher screen.
+pub const BG: Color = color!(0x09090b);
+pub const FG: Color = color!(0xfafafa);
+const MUTED: Color = color!(0xa1a1aa);
+const PANEL: Color = color!(0x121214);
+const SUBTLE: Color = color!(0x1c1c20);
+const LINE: Color = color!(0x2b2b30);
+const HOVER: Color = color!(0x27272a);
+const ACCENT: Color = color!(0xf4f4f5);
+const INK: Color = color!(0x18181b);
+const OK: Color = color!(0x51d5a1);
+const WARN: Color = color!(0xfbbf68);
+const ERROR: Color = color!(0xfb8e94);
+const EDGE: f32 = 28.;
 
 fn border(c: Color, r: f32) -> Border {
     Border {
@@ -49,28 +53,29 @@ fn border(c: Color, r: f32) -> Border {
         radius: r.into(),
     }
 }
+
 fn input(_: &Theme, status: text_input::Status) -> text_input::Style {
-    let accent = match status {
-        text_input::Status::Focused { .. } => GOLD,
-        text_input::Status::Hovered => MUTED,
+    let edge = match status {
+        text_input::Status::Focused { .. } => MUTED,
+        text_input::Status::Hovered => color!(0x52525b),
         _ => LINE,
     };
     text_input::Style {
-        background: PANEL.into(),
-        border: border(accent, 9.),
+        background: BG.into(),
+        border: border(edge, 7.),
         icon: MUTED,
         placeholder: MUTED,
         value: FG,
-        selection: color!(0x4e5e78),
+        selection: color!(0x52525b),
     }
 }
 
 fn control(_: &Theme, status: button::Status) -> button::Style {
     let (bg, line) = match status {
-        button::Status::Hovered => (color!(0x232e40), color!(0x51617a)),
-        button::Status::Pressed => (color!(0x161e2d), GOLD),
-        button::Status::Disabled => (color!(0x151b26), LINE),
-        _ => (PANEL, color!(0x344055)),
+        button::Status::Hovered => (HOVER, color!(0x45454a)),
+        button::Status::Pressed => (SUBTLE, MUTED),
+        button::Status::Disabled => (PANEL, LINE),
+        _ => (color!(0x19191c), color!(0x34343a)),
     };
     button::Style {
         background: Some(bg.into()),
@@ -79,52 +84,64 @@ fn control(_: &Theme, status: button::Status) -> button::Style {
         } else {
             FG
         },
-        border: border(line, 10.),
+        border: border(line, 7.),
         ..Default::default()
     }
 }
 
 fn primary(_: &Theme, status: button::Status) -> button::Style {
-    let (top, bottom) = match status {
-        button::Status::Hovered => (color!(0xffd798), color!(0xffb566)),
-        button::Status::Pressed => (color!(0xf5984c), color!(0xffb870)),
-        button::Status::Disabled => (color!(0x948572), color!(0x857263)),
-        _ => (color!(0xffc880), color!(0xffa653)),
+    let bg = match status {
+        button::Status::Hovered => color!(0xe4e4e7),
+        button::Status::Pressed => color!(0xd4d4d8),
+        button::Status::Disabled => color!(0x71717a),
+        _ => ACCENT,
     };
-    let fill = gradient::Linear::new(Degrees(180.))
-        .add_stop(0., top)
-        .add_stop(1., bottom);
     button::Style {
-        background: Some(fill.into()),
+        background: Some(bg.into()),
         text_color: INK,
-        border: Border::default().rounded(11),
+        border: Border::default().rounded(7),
         ..Default::default()
     }
 }
 
 fn ghost(_: &Theme, status: button::Status) -> button::Style {
     let (bg, fg) = match status {
-        button::Status::Hovered => (PANEL, FG),
-        button::Status::Pressed => (LINE, GOLD),
-        button::Status::Disabled => (Color::TRANSPARENT, color!(0x78859c)),
+        button::Status::Hovered => (HOVER, FG),
+        button::Status::Pressed => (SUBTLE, FG),
+        button::Status::Disabled => (Color::TRANSPARENT, color!(0x71717a)),
         _ => (Color::TRANSPARENT, MUTED),
     };
     button::Style {
         background: Some(bg.into()),
         text_color: fg,
-        border: Border::default().rounded(8),
+        border: Border::default().rounded(6),
         ..Default::default()
     }
 }
 
 fn panel(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(color!(0x171e2b).into()),
-        border: border(LINE, 14.),
+        background: Some(PANEL.into()),
+        border: border(LINE, 11.),
         ..Default::default()
     }
 }
 
+fn badge(value: impl Into<String>) -> Ui<'static> {
+    container(
+        text(value.into())
+            .size(12)
+            .font(MED)
+            .color(color!(0xd4d4d8)),
+    )
+    .padding([3, 8])
+    .style(|_| container::Style {
+        background: Some(HOVER.into()),
+        border: Border::default().rounded(6),
+        ..Default::default()
+    })
+    .into()
+}
 fn separator() -> Ui<'static> {
     container(space().height(1).width(Fill))
         .style(|_| container::background(LINE))
@@ -142,8 +159,8 @@ fn label(s: &str) -> iced::widget::Text<'_> {
 }
 
 fn action<'a>(s: &'a str, msg: Message, bright: bool) -> Ui<'a> {
-    button(text(s).size(15).font(BOLD))
-        .padding([11, 20])
+    button(text(s).size(14).font(MED))
+        .padding([9, 16])
         .style(if bright { primary } else { control })
         .on_press(msg)
         .into()
@@ -163,60 +180,33 @@ fn hint<'a>(content: impl Into<Ui<'a>>, caption: &'a str) -> Ui<'a> {
 }
 
 fn dot(color: Color) -> Ui<'static> {
-    container(
-        container(space().width(7).height(7)).style(move |_| container::Style {
+    container(space().width(7).height(7))
+        .style(move |_| container::Style {
             background: Some(color.into()),
-            border: Border::default().rounded(5),
+            border: Border::default().rounded(4),
             ..Default::default()
-        }),
-    )
-    .padding(3)
-    .style(move |_| container::Style {
-        background: Some(color.scale_alpha(0.13).into()),
-        border: Border::default().rounded(7),
-        ..Default::default()
-    })
-    .into()
+        })
+        .into()
 }
 
 impl App {
-    fn tab(&self, page: Page, title: &'static str, symbol: &str, width: f32) -> Ui<'static> {
+    fn tab(&self, page: Page, title: &'static str) -> Ui<'static> {
         let active = self.page == page && !self.journal_open;
-        let glyph = if active {
-            accent(symbol, 20.)
-        } else {
-            icon(symbol, 20.)
-        };
-        let face = row![glyph, text(title).size(15).font(MED)]
-            .align_y(Center)
-            .spacing(9);
-        let tab = button(container(face).center(Fill))
-            .width(width)
-            .height(50)
+        button(text(title).size(14).font(MED))
+            .padding([8, 14])
             .style(move |theme, status| {
                 let mut style = ghost(theme, status);
                 if active {
-                    style.text_color = GOLD;
+                    style.background = Some(HOVER.into());
+                    style.text_color = FG;
                 }
                 style
             })
-            .on_press_maybe((self.can_browse() && !active).then_some(Message::Go(page)));
-        column![
-            space().height(11),
-            tab,
-            space().height(8),
-            container(space().height(3).width(width - 18.)).style(move |_| container::Style {
-                background: active.then_some(GOLD.into()),
-                border: Border::default().rounded(iced::border::top(2)),
-                ..Default::default()
-            })
-        ]
-        .align_x(Center)
-        .into()
+            .on_press_maybe((self.can_browse() && !active).then_some(Message::Go(page)))
+            .into()
     }
-
     fn header(&self, compact: bool) -> Ui<'_> {
-        let brand = row![icon(MARK, 33.), text("MineRust").font(BOLD).size(24)]
+        let brand = row![icon(MARK, 26.), text("MineRust").font(BOLD).size(21)]
             .align_y(Center)
             .spacing(10);
         let (account, message) = if let Some(a) = &self.account {
@@ -239,12 +229,12 @@ impl App {
                 Message::Login,
             )
         };
-        let account = button(account.spacing(10).align_y(Center))
+        let account = button(account.spacing(8).align_y(Center))
             .on_press_maybe(self.job.is_none().then_some(message))
-            .padding([10, 16])
+            .padding([8, 14])
             .style(control);
         let folder = hint(
-            button(icon(FOLDER, 21.))
+            button(icon(FOLDER, 18.))
                 .padding(10)
                 .style(ghost)
                 .on_press(Message::Folder),
@@ -252,9 +242,9 @@ impl App {
         );
         let journal = hint(
             button(if self.journal_open || self.error.is_some() {
-                accent(JOURNAL, 21.)
+                accent(JOURNAL, 18.)
             } else {
-                icon(JOURNAL, 21.)
+                icon(JOURNAL, 18.)
             })
             .padding(9)
             .style(ghost)
@@ -264,22 +254,10 @@ impl App {
         container(
             row![
                 brand,
-                space().width(if compact { 10. } else { 18. }),
-                divider(25.),
-                space().width(9),
-                self.tab(Page::Home, "Игра", PAD, if compact { 82. } else { 91. }),
-                self.tab(
-                    Page::Library,
-                    "Версии",
-                    LIBRARY,
-                    if compact { 100. } else { 111. }
-                ),
-                self.tab(
-                    Page::Settings,
-                    "Настройки",
-                    SETTINGS,
-                    if compact { 128. } else { 138. }
-                ),
+                space().width(if compact { 18. } else { 28. }),
+                self.tab(Page::Home, "Игра"),
+                self.tab(Page::Library, "Версии"),
+                self.tab(Page::Settings, "Настройки"),
                 space::horizontal(),
                 journal,
                 folder,
@@ -289,10 +267,23 @@ impl App {
             .align_y(Center),
         )
         .padding(padding::horizontal(if compact { 20. } else { EDGE }))
+        .center_y(Fill)
         .into()
     }
 
     fn footer(&self) -> Ui<'_> {
+        // Avoid a permanent second footer below forms and secondary screens.
+        if self.page != Page::Home
+            && !self.journal_open
+            && self.job.is_none()
+            && self.error.is_none()
+            && self.settings_warning.is_none()
+            && self.notice.is_none()
+            && self.catalog_warning.is_none()
+            && !self.loading
+        {
+            return space().height(0).into();
+        }
         if let Some(Job::Download(target)) = self.job
             && let Some(info) = self.progress.transfer()
             && info.files > 0
@@ -301,14 +292,14 @@ impl App {
         }
         let mut progress = 0.;
         let (color, status) = match self.job {
-            Some(Job::Restarting) => (GOLD, "Устанавливаем обновление MineRust…".into()),
+            Some(Job::Restarting) => (WARN, "Устанавливаем обновление MineRust…".into()),
             Some(Job::Login | Job::Restore) => {
                 let (step, label) = self.login.step.status();
                 progress = f32::from(step - 1) / 6.;
-                (GOLD, format!("Вход   {step} / 6    ·    {label}…"))
+                (WARN, format!("Вход   {step} / 6    ·    {label}…"))
             }
-            Some(Job::Starting) => (GOLD, format!("Запуск Minecraft {}…", self.prefs.version)),
-            Some(Job::Probe) => (GOLD, "Проверяем выбранную Java…".to_owned()),
+            Some(Job::Starting) => (WARN, format!("Запуск Minecraft {}…", self.prefs.version)),
+            Some(Job::Probe) => (WARN, "Проверяем выбранную Java…".to_owned()),
             Some(Job::Game) => {
                 let action = if self.prefs.close_to_tray && cfg!(windows) {
                     "скроет лаунчер в трей"
@@ -323,11 +314,11 @@ impl App {
                     ),
                 )
             }
-            Some(Job::Removing) => (GOLD, "Удаляем файлы клиента…".into()),
+            Some(Job::Removing) => (WARN, "Удаляем файлы клиента…".into()),
             Some(job @ (Job::Inspect | Job::Download(_))) => {
                 let (fraction, message) = install_status(job, self.progress.snapshot());
                 progress = fraction;
-                (GOLD, message)
+                (WARN, message)
             }
             _ if self.journal_open => {
                 if self.journal.file_ready {
@@ -339,31 +330,23 @@ impl App {
                         ),
                     )
                 } else {
-                    (GOLD, "Журнал доступен только в этом окне".into())
+                    (WARN, "Журнал доступен только в этом окне".into())
                 }
             }
             _ if self.error.is_some() => (ERROR, self.error.clone().unwrap_or_default()),
             _ if self.settings_warning.is_some() => {
-                (GOLD, self.settings_warning.unwrap_or_default().into())
+                (WARN, self.settings_warning.unwrap_or_default().into())
             }
-            _ if self.loading => (GOLD, "Загружаем данные Mojang…".into()),
+            _ if self.loading => (WARN, "Загружаем данные Mojang…".into()),
             _ if self.notice.is_some() => (OK, self.notice.clone().unwrap_or_default()),
             _ if self.catalog_warning.is_some()
                 && matches!(self.page, Page::Home | Page::Library) =>
             {
-                (GOLD, self.catalog_warning.clone().unwrap_or_default())
+                (WARN, self.catalog_warning.clone().unwrap_or_default())
             }
             _ if self.page == Page::Library => {
                 (OK, "Здесь показаны только установки MineRust".into())
             }
-            _ if self.page == Page::Settings && self.draft != self.prefs => {
-                (GOLD, "Есть несохранённые изменения".into())
-            }
-            _ if self.page == Page::Settings => (MUTED, match self.section {
-                Section::Java => "Выбирайте Java из доверенных источников. Поиск не запускает найденные программы.",
-                Section::Memory => "Лимит памяти можно изменить перед следующим запуском игры.",
-                Section::Window => "Настройки окна применяются после сохранения.",
-            }.into()),
             _ if self.plan.is_some() => {
                 let size = self.plan.as_ref().map_or(0, |p| p.size());
                 (
@@ -382,7 +365,7 @@ impl App {
             .girth(if progress > 0. { 3 } else { 1 })
             .style(|_| progress_bar::Style {
                 background: LINE.into(),
-                bar: GOLD.into(),
+                bar: ACCENT.into(),
                 border: Border::default(),
             });
         let right: Ui = if self.abort.is_some() && (self.page != Page::Home || self.journal_open) {
@@ -467,7 +450,7 @@ impl App {
         let status =
             text(status)
                 .width(Fill)
-                .size(14)
+                .size(13)
                 .color(if color == ERROR { ERROR } else { MUTED });
         let flexible = color == ERROR
             || (self.job.is_none()
@@ -483,11 +466,11 @@ impl App {
         column![
             bar,
             container(row![dot(color), body, right].spacing(10).align_y(Center))
-                .padding(Padding::new(0.).left(EDGE).right(EDGE - 9.).vertical(10))
+                .padding(Padding::new(0.).left(EDGE).right(EDGE - 9.).vertical(6))
                 .center_y(if flexible {
                     iced::Shrink
                 } else {
-                    iced::Length::Fixed(54.)
+                    iced::Length::Fixed(46.)
                 })
         ]
         .into()
@@ -495,7 +478,7 @@ impl App {
 
     pub(super) fn view(&self) -> Ui<'_> {
         column![
-            responsive(|size| self.header(size.width < 930.)).height(72),
+            responsive(|size| self.header(size.width < 930.)).height(62),
             if self.journal_open {
                 self.journal_view()
             } else {

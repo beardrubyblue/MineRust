@@ -4,7 +4,7 @@ use crate::updates::{CURRENT, SUPPORTED};
 use iced::widget::column;
 
 fn control_button(label: &'static str, action: Action, bright: bool, enabled: bool) -> Ui<'static> {
-    button(text(label).size(14).font(BOLD))
+    button(text(label).size(14).font(MED))
         .padding([8, 14])
         .style(if bright { primary } else { control })
         .on_press_maybe(enabled.then_some(Message::Update(action)))
@@ -24,8 +24,8 @@ impl App {
         let card = container(self.update_controls())
             .padding(padding::left(15).right(7).vertical(7))
             .style(|_| container::Style {
-                background: Some(color!(0x101622).scale_alpha(0.96).into()),
-                border: border(color!(0x485062), 13.),
+                background: Some(PANEL.scale_alpha(0.96).into()),
+                border: border(LINE, 9.),
                 ..Default::default()
             });
         Some(
@@ -59,7 +59,7 @@ impl App {
                     .length(175)
                     .style(|_| progress_bar::Style {
                         background: LINE.into(),
-                        bar: GOLD.into(),
+                        bar: ACCENT.into(),
                         border: Border::default().rounded(4.),
                     });
                 let percent = (fraction * 100.) as u32;
@@ -140,7 +140,7 @@ impl App {
                 ))
                 .into(),
             State::Restarting => row
-                .push(dot(GOLD))
+                .push(dot(WARN))
                 .push(text("Перезапускаем MineRust…").size(15))
                 .into(),
             State::Checking => row

@@ -26,57 +26,50 @@ fn release_date(release: &Release) -> Option<String> {
 
 impl App {
     fn title(&self) -> Ui<'_> {
-        let edition = row![
-            container(space().height(3).width(32)).style(|_| container::background(GOLD)),
-            text("J A V A    E D I T I O N")
-                .size(15)
-                .font(BOLD)
-                .color(color!(0xffce96))
-        ]
-        .spacing(13)
-        .align_y(Center);
-        let title = text("Minecraft")
-            .size(70)
-            .font(Font {
-                weight: font::Weight::Black,
-                ..FONT
-            })
-            .color(Color::WHITE);
+        let edition = container(
+            row![accent(CUBE, 14.), text("Java Edition").size(13).font(MED)]
+                .spacing(7)
+                .align_y(Center),
+        )
+        .padding([5, 10])
+        .style(|_| container::Style {
+            background: Some(BG.scale_alpha(0.52).into()),
+            border: border(Color::WHITE.scale_alpha(0.18), 7.),
+            ..Default::default()
+        });
         let mut details = row![
-            icon(CUBE, 18.),
             text(format!("Версия {}", self.prefs.version))
                 .font(MED)
-                .size(16)
+                .size(15)
         ]
-        .spacing(11)
+        .spacing(10)
         .align_y(Center);
-        if let Some(date) = self.selected().and_then(release_date) {
-            details = details
-                .push(text("·").size(18).color(MUTED))
-                .push(text(date).size(16).color(color!(0xd9e1f3)));
-        }
         if let Some(entry) = self.library.find(&self.prefs.version) {
             let (state, color) = self.local_status(entry);
-            details = details
-                .push(dot(color))
-                .push(text(state).size(15).font(MED).color(color));
+            details = details.push(dot(color)).push(text(state).size(14));
+        } else if let Some(date) = self.selected().and_then(release_date) {
+            details = details.push(text("·")).push(text(date).size(15));
         }
         let block = column![
-            container(edition).padding(padding::left(4)),
-            title,
-            container(details).padding(padding::left(4).top(7))
+            container(edition).padding(padding::left(3)),
+            text("Minecraft").size(60).font(BOLD).color(Color::WHITE),
+            container(details)
+                .padding(padding::left(3))
+                .style(|_| container::Style {
+                    text_color: Some(color!(0xe4e4e7)),
+                    ..Default::default()
+                })
         ]
-        .spacing(2);
+        .spacing(3);
         container(block)
             .width(Fill)
-            .center_y(Fill)
-            .padding([0, 48])
+            .align_bottom(Fill)
+            .padding([36, 40])
             .style(|_| {
-                let shade = color!(0x080f20);
                 let fade = gradient::Linear::new(Degrees(90.))
-                    .add_stop(0., shade.scale_alpha(0.75))
-                    .add_stop(0.27, shade.scale_alpha(0.54))
-                    .add_stop(0.60, shade.scale_alpha(0.));
+                    .add_stop(0., BG.scale_alpha(0.75))
+                    .add_stop(0.28, BG.scale_alpha(0.44))
+                    .add_stop(0.63, BG.scale_alpha(0.));
                 container::Style {
                     background: Some(fade.into()),
                     ..Default::default()
@@ -84,7 +77,6 @@ impl App {
             })
             .into()
     }
-
     fn versions(&self, picker: &versions::Picker) -> Ui<'_> {
         let matches = picker.matches(&self.releases, &self.prefs.version);
         let filter = text_input("Поиск по версии", &picker.query)
@@ -134,7 +126,7 @@ impl App {
                     text(&release.id)
                         .font(MED)
                         .size(16)
-                        .color(if selected { GOLD } else { FG }),
+                        .color(if selected { ACCENT } else { FG }),
                     space::horizontal(),
                     info,
                 ]
@@ -149,9 +141,9 @@ impl App {
                     .style(move |theme, status| {
                         let mut style = ghost(theme, status);
                         if status == button::Status::Hovered {
-                            style.background = Some(color!(0x344055).into());
+                            style.background = Some(color!(0x34343a).into());
                         } else if focused {
-                            style.background = Some(color!(0x263144).into());
+                            style.background = Some(HOVER.into());
                         }
                         style
                     })
@@ -170,8 +162,8 @@ impl App {
             .width(314)
             .height(5. * versions::ROW + 72.)
             .style(|_| container::Style {
-                background: Some(color!(0x151d2b).into()),
-                border: border(color!(0x3c4860), 14.),
+                background: Some(PANEL.into()),
+                border: border(LINE, 10.),
                 ..Default::default()
             })
             .into()
@@ -180,12 +172,12 @@ impl App {
     pub(super) fn version_button(&self) -> Ui<'_> {
         let caption = column![
             label("Версия игры"),
-            text(&self.prefs.version).size(19).font(BOLD)
+            text(&self.prefs.version).size(16).font(MED)
         ]
         .spacing(2);
         let opened = self.picker.is_some();
         let body = row![
-            icon(LAND, 42.),
+            icon(LAND, 34.),
             caption,
             space::horizontal(),
             icon(if opened { UP } else { DOWN }, 20.)
@@ -197,13 +189,13 @@ impl App {
                 (self.job.is_none() && !self.releases.is_empty())
                     .then_some(Message::ToggleVersions),
             )
-            .width(243)
-            .height(66)
-            .padding([0, 15])
+            .width(214)
+            .height(54)
+            .padding([0, 12])
             .style(move |theme, status| {
                 let mut style = control(theme, status);
                 if opened {
-                    style.border.color = GOLD;
+                    style.border.color = ACCENT;
                 }
                 style
             })
@@ -211,10 +203,10 @@ impl App {
     }
 
     fn resource(&self, symbol: &str, title: &'static str, value: String) -> Ui<'static> {
-        let details = column![label(title), text(value).size(18).font(MED).color(FG)].spacing(3);
-        button(row![icon(symbol, 23.), details].spacing(13).align_y(Center))
+        let details = column![label(title), text(value).size(16).font(MED).color(FG)].spacing(3);
+        button(row![icon(symbol, 18.), details].spacing(13).align_y(Center))
             .style(ghost)
-            .padding([10, 14])
+            .padding([7, 12])
             .on_press_maybe(self.can_browse().then_some(if symbol == CUP {
                 Message::Section(Section::Java)
             } else {
@@ -240,14 +232,14 @@ impl App {
             )
         };
         let face = row![
-            icon(glyph, if busy { 18. } else { 23. }),
-            text(title).size(if busy { 18 } else { 22 }).font(BOLD)
+            icon(glyph, if busy { 16. } else { 19. }),
+            text(title).size(if busy { 16 } else { 18 }).font(MED)
         ]
         .spacing(13)
         .align_y(Center);
         button(container(face).center(Fill))
-            .width(220)
-            .height(66)
+            .width(190)
+            .height(54)
             .style(if cancel { control } else { primary })
             .on_press_maybe(message)
             .into()
@@ -280,7 +272,7 @@ impl App {
             space::horizontal(),
             self.resource(CUP, "Среда Java", java),
             space::horizontal(),
-            divider(36.),
+            divider(28.),
             space::horizontal(),
             self.resource(
                 MEMORY,
@@ -293,7 +285,7 @@ impl App {
         .align_y(Center);
         let bottom = container(controls)
             .width(Fill)
-            .padding(padding::horizontal(EDGE).vertical(21));
+            .padding(padding::horizontal(EDGE).vertical(18));
         self.with_picker(column![hero, bottom].height(Fill).into())
     }
 
@@ -303,10 +295,10 @@ impl App {
                 mouse_area(space().width(Fill).height(Fill)).on_press(Message::DismissVersions);
             let menu = container(opaque(self.versions(picker)));
             let menu = if self.page == Page::Library {
-                menu.align_top(Fill).padding(padding::left(EDGE).top(108))
+                menu.align_top(Fill).padding(padding::left(EDGE).top(81))
             } else {
                 menu.align_bottom(Fill)
-                    .padding(padding::left(EDGE).bottom(98))
+                    .padding(padding::left(EDGE).bottom(79))
             };
             stack![base, opaque(dismiss), menu].into()
         } else {

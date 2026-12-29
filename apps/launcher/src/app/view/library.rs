@@ -13,10 +13,10 @@ impl App {
 
     pub(super) fn local_status(&self, entry: &Entry) -> (&'static str, Color) {
         if self.installing_game() && entry.id == self.prefs.version {
-            return ("Устанавливается", GOLD);
+            return ("Устанавливается", WARN);
         }
         if self.library.checking.as_ref() == Some(&entry.id) {
-            return ("Проверяем…", GOLD);
+            return ("Проверяем…", WARN);
         }
         if entry.state != State::Interrupted
             && let Some(check) = self.library.checks.get(&entry.id)
@@ -24,14 +24,14 @@ impl App {
             return if check.missing == 0 {
                 ("Проверена", OK)
             } else {
-                ("Нужно восстановить", GOLD)
+                ("Нужно восстановить", WARN)
             };
         }
         match entry.state {
             State::Installed => ("Установлена", OK),
-            State::Unverified => ("Нужна проверка", GOLD),
-            State::Incomplete => ("Нужно восстановить", GOLD),
-            State::Interrupted => ("Установка не завершена", GOLD),
+            State::Unverified => ("Нужна проверка", WARN),
+            State::Incomplete => ("Нужно восстановить", WARN),
+            State::Interrupted => ("Установка не завершена", WARN),
         }
     }
 
@@ -63,15 +63,15 @@ impl App {
         let enabled = self.job.is_none() && !self.library.scanning && !self.loading;
         let action = button(
             container(
-                row![icon(glyph, 21.), text(title).size(18).font(BOLD)]
+                row![icon(glyph, 17.), text(title).size(15).font(MED)]
                     .spacing(11)
                     .align_y(Center),
             )
             .center(Fill),
         )
         .style(primary)
-        .height(54)
-        .width(196)
+        .height(44)
+        .width(170)
         .on_press_maybe(enabled.then_some(action));
         let info: Ui = if let Some(plan) = &self.plan {
             let size = match self.library.checks.get(&self.prefs.version) {
@@ -83,9 +83,9 @@ impl App {
                     "Java {} x64",
                     plan.version.java_version.major_version
                 ))
-                .size(17)
+                .size(15)
                 .font(MED),
-                text(size).size(14).color(color!(0xd8dfea))
+                text(size).size(13).color(MUTED)
             ]
             .spacing(4)
             .into()
@@ -106,33 +106,17 @@ impl App {
             action
         ]
         .align_y(Center);
-        let art = image(self.landscape.clone())
-            .width(Fill)
-            .height(Fill)
-            .content_fit(ContentFit::Cover);
-        let shade = color!(0x0c1220);
-        let overlay = container(body)
-            .center_y(Fill)
-            .width(Fill)
-            .padding(padding::horizontal(EDGE))
-            .style(move |_| container::Style {
-                background: Some(
-                    gradient::Linear::new(Degrees(90.))
-                        .add_stop(0., shade.scale_alpha(0.92))
-                        .add_stop(0.43, shade.scale_alpha(0.81))
-                        .add_stop(0.68, shade.scale_alpha(0.24))
-                        .add_stop(1., shade.scale_alpha(0.6))
-                        .into(),
-                ),
-                ..Default::default()
-            });
-        stack![space().height(Fill).width(Fill), art, overlay]
-            .width(Fill)
-            .height(132)
-            .clip(true)
-            .into()
+        column![
+            separator(),
+            container(body)
+                .height(94)
+                .width(Fill)
+                .padding(padding::horizontal(EDGE))
+                .align_y(Center),
+            separator()
+        ]
+        .into()
     }
-
     fn library_row<'a>(&'a self, entry: &'a Entry) -> Ui<'a> {
         let idle = self.job.is_none() && !self.library.scanning;
         let here = entry.id == self.prefs.version;
@@ -149,20 +133,20 @@ impl App {
         };
         let details = column![
             row![
-                text(&entry.id).size(18).font(BOLD),
+                text(&entry.id).size(16).font(MED),
                 dot(color),
                 text(state).size(14).font(MED).color(color)
             ]
             .align_y(Center)
             .spacing(10),
-            text(size).size(14).color(MUTED)
+            text(size).size(13).color(MUTED)
         ]
         .spacing(4);
         let choose: Ui = if here {
             container(
                 row![
                     accent(TICK, 16.),
-                    text("Выбрана").size(14).font(MED).color(GOLD)
+                    text("Выбрана").size(14).font(MED).color(FG)
                 ]
                 .align_y(Center)
                 .spacing(7),
@@ -172,7 +156,7 @@ impl App {
         } else {
             button(text("Выбрать").size(14).center().width(Fill).font(MED))
                 .width(105)
-                .padding([10, 14])
+                .padding([8, 14])
                 .style(control)
                 .on_press_maybe(release.filter(|_| idle).cloned().map(Message::Select))
                 .into()
@@ -182,7 +166,7 @@ impl App {
                 .align_y(Center)
                 .spacing(7),
         )
-        .padding([10, 14])
+        .padding([8, 14])
         .style(control)
         .on_press_maybe(
             (idle && release.is_some_and(|r| r.supported()))
@@ -199,7 +183,13 @@ impl App {
         };
         container(
             row![
-                icon(LAND, 42.),
+                container(icon(CUBE, 19.))
+                    .center(36)
+                    .style(|_| container::Style {
+                        border: border(LINE, 7.),
+                        background: Some(SUBTLE.into()),
+                        ..Default::default()
+                    }),
                 space().width(14),
                 details,
                 space::horizontal(),
@@ -216,15 +206,8 @@ impl App {
             ]
             .align_y(Center),
         )
-        .padding([17, 18])
+        .padding([14, 16])
         .width(Fill)
-        .style(move |theme| {
-            let mut style = panel(theme);
-            if here {
-                style.border.color = color!(0x69513c);
-            }
-            style
-        })
         .into()
     }
 
@@ -293,11 +276,8 @@ impl App {
                 .then_some(Message::Library(Action::Refresh)),
         );
         let title = row![
-            text("Мои версии").size(26).font(BOLD),
-            text(self.library.entries.len().to_string())
-                .size(19)
-                .font(MED)
-                .color(MUTED),
+            text("Мои версии").size(23).font(BOLD),
+            badge(self.library.entries.len().to_string()),
             space::horizontal(),
             refresh
         ]
@@ -331,10 +311,16 @@ impl App {
             .center(Fill)
             .into()
         } else {
+            let mut rows = column![];
+            for (index, entry) in self.library.entries.iter().enumerate() {
+                if index > 0 {
+                    rows = rows.push(separator());
+                }
+                rows = rows.push(self.library_row(entry));
+            }
             scrollable(
-                column(self.library.entries.iter().map(|e| self.library_row(e)))
-                    .spacing(10)
-                    .padding(padding::horizontal(EDGE).bottom(18)),
+                container(container(rows).style(panel).width(Fill))
+                    .padding(padding::horizontal(EDGE).bottom(20)),
             )
             .height(Fill)
             .into()

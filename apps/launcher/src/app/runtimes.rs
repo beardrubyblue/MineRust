@@ -9,10 +9,13 @@ use std::{path::PathBuf, sync::Arc};
 
 #[derive(Default)]
 pub(super) struct Manager {
+    pub edit_path: bool,
+    pub show_downloads: bool,
     pub rows: Vec<Runtime>,
     pub search: Option<Arc<Search>>,
     pub full: bool,
-    pub status: Option<&'static str>,
+    pub status: Option<String>,
+    started: Option<std::time::Instant>,
     pub installing: Option<u32>,
     generation: u64,
 }
@@ -49,7 +52,8 @@ impl Manager {
     pub fn stop(&mut self) {
         if let Some(worker) = self.search.take() {
             worker.cancel();
-            self.status = Some("Поиск остановлен");
+            self.status = Some("Поиск остановлен".into());
+            self.started = None;
         }
     }
 
@@ -59,12 +63,17 @@ impl Manager {
         }
         self.collect(required);
         self.search = None;
+        let elapsed = self
+            .started
+            .take()
+            .map_or(0., |start| start.elapsed().as_secs_f32());
         self.status = Some(if !ok {
-            "Ошибка поиска"
+            "Ошибка поиска".into()
         } else if self.full {
-            "Поиск на дисках завершён"
+            let seconds = format!("{elapsed:.2}").replace('.', ",");
+            format!("Поиск завершён за {seconds} с")
         } else {
-            "Быстрый поиск завершён"
+            "Быстрый поиск завершён".into()
         });
     }
 }
@@ -84,6 +93,7 @@ impl App {
         manager.search = Some(worker.clone());
         manager.full = full;
         manager.status = None;
+        manager.started = Some(std::time::Instant::now());
         let id = manager.generation;
         let root = self.root.clone();
         let mut selected: Vec<PathBuf> = manager
@@ -114,6 +124,7 @@ impl App {
             self.journal_open = false;
             self.notice = None;
             self.error = None;
+            self.runtimes.edit_path = false;
         }
         self.section = section;
         use iced::widget::operation;
@@ -137,6 +148,7 @@ impl App {
         );
         self.draft.java_path = runtime.path();
         self.draft.java_major = Some(runtime.major);
+        self.runtimes.edit_path = false;
         self.error = None;
         self.notice = None;
         Ok(())
