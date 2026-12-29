@@ -77,23 +77,10 @@ fn stroke_icon(body: &str, size: f32, stroke: &str) -> Ui<'static> {
 }
 
 pub(in crate::app) fn window_icon() -> Option<window::Icon> {
-    let mut px = vec![0u8; 32 * 32 * 4];
-    for y in 0i32..32 {
-        for x in 0i32..32 {
-            let d = (x - 16).abs();
-            if d > 14 || y < d / 2 + 1 || y > 31 - d / 2 {
-                continue;
-            }
-            let i = ((y * 32 + x) * 4) as usize;
-            let col = if y < 16 - d / 2 {
-                [255, 206, 136, 255]
-            } else if x < 16 {
-                [255, 151, 82, 255]
-            } else {
-                [228, 97, 57, 255]
-            };
-            px[i..i + 4].copy_from_slice(&col);
-        }
-    }
-    window::icon::from_rgba(px, 32, 32).ok()
+    let bytes = include_bytes!("../../../assets/minerust.ico");
+    let icon = image::load_from_memory_with_format(bytes, image::ImageFormat::Ico)
+        .ok()?
+        .into_rgba8();
+    let (width, height) = icon.dimensions();
+    window::icon::from_rgba(icon.into_raw(), width, height).ok()
 }

@@ -9,6 +9,11 @@ use iced_runtime::core::{Event, Rectangle, clipboard, mouse, widget};
 use iced_runtime::{Action, UserInterface, task, user_interface};
 
 #[test]
+fn window_uses_the_embedded_windows_icon() {
+    assert!(view::window_icon().is_some());
+}
+
+#[test]
 fn no_client_id_opens_setup_without_network_login() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = App::new(dir.path().into(), download::client().unwrap());

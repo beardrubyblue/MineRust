@@ -6,6 +6,8 @@ mod catalog;
 mod download;
 mod game;
 mod installations;
+#[cfg(windows)]
+mod instance;
 mod journal;
 mod settings;
 mod storage;
@@ -28,7 +30,16 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         };
     }
-    if env::args_os().len() == 1 {
+    let updating = cfg!(windows) && env::args_os().skip(1).eq(["--after-update"]);
+    if env::args_os().len() == 1 || updating {
+        #[cfg(windows)]
+        let _owner = match instance::enter(updating) {
+            Ok(Some(owner)) => owner,
+            Ok(None) => return ExitCode::SUCCESS,
+            Err(_) => return ExitCode::FAILURE,
+        };
+        #[cfg(windows)]
+        let _ = instance::sync_display_version();
         return match app::run() {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {

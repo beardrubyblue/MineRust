@@ -91,18 +91,25 @@ fn select(raw: &[u8], current: &Version) -> Result<Option<Update>> {
         .digest
         .as_deref()
         .and_then(|d| d.strip_prefix("sha256:"))
-        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
         .context("У сборки отсутствует SHA-256")?;
-    let mut sha256 = [0; 32];
-    for (i, byte) in sha256.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&digest[2 * i..2 * i + 2], 16)?;
-    }
     Ok(Some(Update {
         version,
         size: asset.size,
         id: asset.id,
-        sha256,
+        sha256: parse_digest(digest)?,
     }))
+}
+
+fn parse_digest(digest: &str) -> Result<[u8; 32]> {
+    ensure!(
+        digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()),
+        "Неверная сумма SHA-256"
+    );
+    let mut hash = [0; 32];
+    for (i, byte) in hash.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&digest[2 * i..2 * i + 2], 16)?;
+    }
+    Ok(hash)
 }
 
 fn client() -> Result<Client> {

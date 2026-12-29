@@ -174,7 +174,7 @@ fn swap_rechecks_staging_rolls_back_spawn_failure_and_refuses_a_stale_window() {
     fs::write(&stage, b"bad").unwrap();
     assert!(
         launcher
-            .replace(&root, &update, |_, _| panic!("bad digest"), |_| panic!())
+            .replace(&stage, &update, |_, _| panic!("bad digest"), |_| panic!())
             .is_err()
     );
     assert_eq!(fs::read(&path).unwrap(), b"old version");
@@ -182,7 +182,7 @@ fn swap_rechecks_staging_rolls_back_spawn_failure_and_refuses_a_stale_window() {
     assert!(
         launcher
             .replace(
-                &root,
+                &stage,
                 &update,
                 |_, _| anyhow::bail!("probe failed"),
                 |_| panic!()
@@ -197,7 +197,7 @@ fn swap_rechecks_staging_rolls_back_spawn_failure_and_refuses_a_stale_window() {
     };
     assert!(
         launcher
-            .replace(&root, &update, validate, |p| {
+            .replace(&stage, &update, validate, |p| {
                 assert_eq!(fs::read(p)?, b"abc");
                 anyhow::bail!("spawn failed")
             })
@@ -205,7 +205,7 @@ fn swap_rechecks_staging_rolls_back_spawn_failure_and_refuses_a_stale_window() {
     );
     assert_eq!(fs::read(&path).unwrap(), b"old version");
     launcher
-        .replace(&root, &update, validate, |_| Ok(()))
+        .replace(&stage, &update, validate, |_| Ok(()))
         .unwrap();
     assert_eq!(fs::read(&path).unwrap(), b"abc");
     assert_eq!(
@@ -214,14 +214,14 @@ fn swap_rechecks_staging_rolls_back_spawn_failure_and_refuses_a_stale_window() {
     );
     assert!(
         launcher
-            .replace(&root, &update, |_, _| panic!(), |_| panic!())
+            .replace(&stage, &update, |_, _| panic!(), |_| panic!())
             .is_err()
     );
 }
 
 #[cfg(windows)]
 #[test]
-#[ignore = "Run after cargo build --release -p minerust-launcher on Windows"]
+#[ignore = "Run after packaging/windows/build.ps1 on Windows"]
 fn replace_running_windows_image() -> Result<()> {
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
@@ -236,16 +236,37 @@ fn replace_running_windows_image() -> Result<()> {
     let target = temp.path().join("MineRust проверка.exe");
     fs::copy(std::env::current_exe()?, &target)?;
     let launcher = Launcher::at(target.clone())?;
-    let exe = std::env::var_os("MINERUST_TEST_BUILD")
+    let exe = std::env::var_os("MINERUST_TEST_INSTALLER")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../target/installer/MineRust-windows-x86_64.exe")
+        });
+    let bytes = fs::read(&exe)?;
+    let mut release = update(&bytes);
+    release.version = Version::parse(CURRENT)?;
+    let stage = staging(&root, true)?;
+    fs::write(&stage, b"truncated")?;
+    assert!(install::unpack(&root, &release).is_err());
+    fs::write(&stage, bytes)?;
+    // The v0.1.0 launcher probes the setup executable directly.
+    install::probe(&exe, &release.version)?;
+    assert!(install::probe(&exe, &Version::new(0, 0, 0)).is_err());
+    let wrong_version = Update {
+        version: Version::new(0, 0, 0),
+        ..release.clone()
+    };
+    assert!(install::unpack(&root, &wrong_version).is_err());
+    assert_eq!(fs::read_dir(stage.parent().unwrap())?.count(), 1);
+    let (extracted, release) = install::unpack(&root, &release)?;
+    let source = extracted.path().join("MineRust.exe");
+    let expected = std::env::var_os("MINERUST_TEST_BUILD")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("../../target/release/minerust-launcher.exe")
         });
-    let bytes = fs::read(exe)?;
-    let mut release = update(&bytes);
-    release.version = Version::parse(CURRENT)?;
-    fs::write(staging(&root, true)?, bytes)?;
+    assert_eq!(Sha256::digest(fs::read(expected)?)[..], release.sha256);
     let mut running = Command::new(&target)
         .args([
             "--ignored",
@@ -259,7 +280,7 @@ fn replace_running_windows_image() -> Result<()> {
         .spawn()?;
     // Exercise the real packaged binary in check-only mode at both paths.
     let result = launcher.replace(
-        &root,
+        &source,
         &release,
         |candidate, version| {
             assert!(install::probe(candidate, &Version::new(0, 0, 0)).is_err());

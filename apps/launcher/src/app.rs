@@ -137,6 +137,8 @@ pub fn run() -> Result<()> {
             app.journal.error(message);
         }
         let mut tasks = vec![app.load(), app.scan_library()];
+        #[cfg(windows)]
+        tasks.push(crate::instance::mark_window());
         if crate::updates::SUPPORTED {
             tasks.push(app.update_launcher(updater::Action::Check));
         }

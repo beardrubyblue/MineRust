@@ -8,7 +8,15 @@ MineRust is a standalone Rust launcher for **vanilla Minecraft Java Edition on W
 
 ![MineRust on Windows with release 1.21.1, Java 21 and 4 GB of memory selected](docs/launcher.png)
 
-## Try the launcher
+## Install on Windows x64
+
+Starting with **v0.1.1**, download `MineRust-windows-x86_64.exe` from [GitHub Releases](https://github.com/beardrubyblue/MineRust/releases) and run the Russian setup wizard. It installs MineRust for the current Windows user in `%LOCALAPPDATA%\Programs\MineRust`. The Start menu shortcut is included. You can also choose a desktop shortcut. The package is unsigned.
+
+Open **MineRust** from either shortcut. Launching again brings the existing window forward. The original v0.1.0 download was a portable executable. Close that version before your first installation. Your profile, settings, worlds, Java and cached game files stay in `%LOCALAPPDATA%\MineRust`.
+
+To remove the launcher, open **Settings → Apps → Installed apps → MineRust → Uninstall**. This removes program files and shortcuts and preserves game data and the saved session. To remove the saved sign-in, sign out in MineRust first.
+
+### Build from source
 
 Install [Rust stable](https://rustup.rs/) with the Windows MSVC toolchain and [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with the **Desktop development with C++** workload. Run these commands in PowerShell.
 
@@ -18,7 +26,7 @@ cd MineRust
 cargo run --locked --release -p minerust-launcher
 ```
 
-After the first build, you can start `target\release\minerust-launcher.exe` directly. The interface is currently in Russian.
+The development executable is `target\release\minerust-launcher.exe`. To package it, run `.\packaging\windows\build.ps1`. The script downloads the pinned portable NSIS compiler into `target\tools`, verifies its SHA-256 and creates `target\installer\MineRust-windows-x86_64.exe`. You can supply an existing NSIS 3.13 ZIP with `-NsisArchive`.
 
 ### Launcher updates
 
@@ -27,7 +35,7 @@ On Windows x64, MineRust checks [GitHub Releases](https://github.com/beardrubybl
 1. Select **Обновить** (Update) in the upper right to download a newer stable build. Starting with launcher 0.1.1, the button beside the progress bar pauses or resumes this transfer independently of a game installation. Use × to cancel the update.
 2. Select **Перезапустить** (Restart) when you are ready. Finish any running game or installation and save or discard any edits in Settings first. Closing the window does not install an update.
 
-[Preview the update prompt](docs/update.png) with a simulated release. The [updater](apps/launcher/src/updates.rs) checks the asset size, GitHub's SHA-256 digest and the executable's embedded version. It keeps the previous executable in `.minerust-rollback` beside the launcher. Use a writable directory. The [release guide](docs/updates.md) covers publishing, checks and recovery.
+[Preview the update prompt](docs/update.png) with a simulated release. On v0.1.0, complete the setup wizard once after restarting. From v0.1.1 onward, the [updater](apps/launcher/src/updates.rs) verifies the package, silently extracts and verifies the new launcher, then replaces it in place. The previous executable stays in `.minerust-rollback` beside the launcher. The [release guide](docs/updates.md) covers publishing, checks and recovery.
 
 On the **Игра** (Play) tab, open **Версия игры** (Game version) and type a release number. The current release appears first until you start typing. Use the arrow keys to navigate, Enter to select, or Esc to close the list. The launcher remembers your selection.
 
@@ -145,7 +153,7 @@ cargo test --locked --workspace
 cargo build --locked --workspace
 ```
 
-The [authentication tests](apps/launcher/src/auth/tests.rs) and [download tests](apps/launcher/src/download/tests.rs) use synthetic responses on loopback. For additional Windows checks, build the release executable first with `cargo build --locked --release -p minerust-launcher`, then run `cargo test --locked -p minerust-launcher -- --ignored`. The [update tests](apps/launcher/src/updates/tests.rs) query public release metadata and replace a running test executable in a temporary directory. Other checks read live manifests, test the interface without opening a window, switch releases in a temporary directory, download and repair a temporary Java runtime, and use a disposable Credential Manager entry. The [launch tests](apps/launcher/src/app/tests/launch.rs) exercise a real Java 21 process with a version query and a missing test class. They use synthetic account data without downloading or launching Minecraft.
+The [authentication tests](apps/launcher/src/auth/tests.rs) and [download tests](apps/launcher/src/download/tests.rs) use synthetic responses on loopback. For additional Windows checks, run `cargo build --locked --release -p minerust-launcher` and `.\packaging\windows\build.ps1`, then run `cargo test --locked -p minerust-launcher -- --ignored`. The [update tests](apps/launcher/src/updates/tests.rs) query public release metadata and replace a running test executable in a temporary directory. Other checks read live manifests, test the interface without opening a window, switch releases in a temporary directory, download and repair a temporary Java runtime, and use a disposable Credential Manager entry. The [launch tests](apps/launcher/src/app/tests/launch.rs) exercise a real Java 21 process with a version query and a missing test class. They use synthetic account data without downloading or launching Minecraft.
 
 To regenerate the interface previews in `target/launcher-preview`, run `cargo test --locked -p minerust-launcher render_previews -- --ignored`. The renderer uses a temporary profile with no account details. The populated library previews use simulated installations.
 

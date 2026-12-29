@@ -16,6 +16,7 @@ pub struct Launcher {
 }
 
 const BACKUP: &str = ".minerust-rollback";
+const PAYLOAD: &str = "MineRust.exe";
 
 impl Launcher {
     pub fn current() -> Result<Self> {
@@ -36,8 +37,9 @@ impl Launcher {
             super::SUPPORTED && update.version > semver::Version::parse(CURRENT)?,
             "Недопустимая версия обновления"
         );
-        self.replace(root, update, probe, |exe| {
-            let mut child = command(exe).spawn()?;
+        let (dir, payload) = unpack(root, update)?;
+        self.replace(&dir.path().join(PAYLOAD), &payload, probe, |exe| {
+            let mut child = command(exe).arg("--after-update").spawn()?;
             // Catch immediate startup failures while the previous window
             // can still report an error and restore its own executable.
             std::thread::sleep(Duration::from_millis(800));
@@ -53,7 +55,7 @@ impl Launcher {
     // shell script, downloaded commands or privilege escalation.
     pub(super) fn replace(
         &self,
-        root: &Path,
+        source: &Path,
         update: &Update,
         validate: impl FnOnce(&Path, &semver::Version) -> Result<()>,
         launch: impl FnOnce(&Path) -> Result<()>,
@@ -80,7 +82,6 @@ impl Launcher {
 
         // Copy across volumes before touching the running exe. Hash the exact
         // bytes in the destination directory again, even for a resumed download.
-        let source = staging(root, false)?;
         let mut staged = File::open(source)?.take(update.size + 1);
         let mut candidate = tempfile::Builder::new()
             .prefix(".minerust-")
@@ -113,6 +114,51 @@ impl Launcher {
     }
 }
 
+// The same GitHub release asset is used by new players and the
+// in-app updater. Never replace MineRust.exe with the setup wizard itself.
+pub(super) fn unpack(root: &Path, update: &Update) -> Result<(tempfile::TempDir, Update)> {
+    let staged = staging(root, false)?;
+    let dir = tempfile::Builder::new()
+        .prefix("unpack-")
+        .tempdir_in(staged.parent().context("Нет папки обновлений")?)?;
+    let setup = dir.path().join("setup.exe");
+    {
+        let mut source = File::open(staged)?.take(update.size + 1);
+        let mut file = File::create_new(&setup)?;
+        io::copy(&mut source, &mut file)?;
+        file.sync_all()?;
+    }
+    // Keep the GitHub-verified installer read-locked while it extracts to an
+    // empty directory. This mode never requests elevation or registers an app.
+    let _guard = update.verify(&setup)?;
+    run_checked(
+        &setup,
+        "--stage-update",
+        &update.version,
+        Duration::from_secs(60),
+    )?;
+    let path = dir.path().join(PAYLOAD);
+    let receipt = dir.path().join("payload.sha256");
+    ensure!(
+        regular(&receipt)?.is_some_and(|m| m.len() == 64),
+        "Нет суммы файла лаунчера"
+    );
+    let size = regular(&path)?
+        .context("Установщик не вернул лаунчер")?
+        .len();
+    ensure!(
+        (1..=super::MAX_SIZE).contains(&size),
+        "Недопустимый размер лаунчера"
+    );
+    let payload = Update {
+        sha256: super::parse_digest(&fs::read_to_string(receipt)?)?,
+        size,
+        ..update.clone()
+    };
+    payload.verify(&path)?;
+    Ok((dir, payload))
+}
+
 fn command(exe: &Path) -> Command {
     let mut child = Command::new(exe);
     child
@@ -130,11 +176,17 @@ fn command(exe: &Path) -> Command {
 // A successful probe proves Windows can load this build and its embedded
 // version agrees with the release tag. The real GUI starts only after the swap.
 pub(super) fn probe(exe: &Path, version: &semver::Version) -> Result<()> {
-    let mut child = command(exe)
-        .arg("--check-build")
-        .arg(version.to_string())
-        .spawn()?;
-    let limit = Instant::now() + Duration::from_secs(10);
+    run_checked(exe, "--check-build", version, Duration::from_secs(10))
+}
+
+fn run_checked(
+    exe: &Path,
+    action: &str,
+    version: &semver::Version,
+    timeout: Duration,
+) -> Result<()> {
+    let mut child = command(exe).arg(action).arg(version.to_string()).spawn()?;
+    let limit = Instant::now() + timeout;
     loop {
         if let Some(status) = child.try_wait()? {
             ensure!(status.success(), "Сборка не соответствует выпуску");

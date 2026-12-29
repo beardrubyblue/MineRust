@@ -1,0 +1,25 @@
+1 ICON "assets/minerust.ico"
+1 VERSIONINFO
+FILEVERSION APP_VERSION_NUM
+PRODUCTVERSION APP_VERSION_NUM
+FILEOS 0x40004
+FILETYPE 1
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "MineRust\0"
+            VALUE "FileDescription", "MineRust Launcher\0"
+            VALUE "FileVersion", APP_VERSION
+            VALUE "InternalName", "MineRust\0"
+            VALUE "OriginalFilename", "MineRust.exe\0"
+            VALUE "ProductName", "MineRust\0"
+            VALUE "ProductVersion", APP_VERSION
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

@@ -33,7 +33,7 @@ jobs:
       - run: cargo +stable fmt --all -- --check
       - run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo +stable test --locked --workspace
-      - name: Build and verify Windows x64 launcher
+      - name: Build and verify Windows x64 installer
         shell: pwsh
         env:
           MINERUST_CLIENT_ID: ${{ vars.MINERUST_CLIENT_ID }}
@@ -43,15 +43,16 @@ jobs:
           }
           cargo +stable build --release --locked --target x86_64-pc-windows-msvc -p minerust-launcher
           if ($LASTEXITCODE) { exit 1 }
-          Copy-Item -LiteralPath 'target/x86_64-pc-windows-msvc/release/minerust-launcher.exe' -Destination $env:ASSET_NAME
-          $probe = Start-Process -FilePath (Resolve-Path $env:ASSET_NAME) -ArgumentList '--check-build', $env:LAUNCHER_VERSION -WindowStyle Hidden -Wait -PassThru
+          $env:MINERUST_TEST_BUILD = (Resolve-Path 'target/x86_64-pc-windows-msvc/release/minerust-launcher.exe').Path
+          ./packaging/windows/build.ps1 -Binary $env:MINERUST_TEST_BUILD
+          $env:MINERUST_TEST_INSTALLER = (Resolve-Path "target/installer/$env:ASSET_NAME").Path
+          $probe = Start-Process -FilePath $env:MINERUST_TEST_INSTALLER -ArgumentList '--check-build', $env:LAUNCHER_VERSION -WindowStyle Hidden -Wait -PassThru
           if ($probe.ExitCode -ne 0) { throw 'Build check failed' }
-          $env:MINERUST_TEST_BUILD = (Resolve-Path $env:ASSET_NAME).Path
           cargo +stable test --locked -p minerust-launcher replace_running_windows_image -- --ignored
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: launcher-x64
-          path: ${{ env.ASSET_NAME }}
+          path: target/installer/${{ env.ASSET_NAME }}
           if-no-files-found: error
           retention-days: 7
 
@@ -75,8 +76,9 @@ jobs:
           tag="$GITHUB_REF_NAME"
           repo="$GITHUB_REPOSITORY"
           digest="sha256:$(sha256sum "$ASSET_NAME" | cut -d ' ' -f 1)"
-          gh release create "$tag" "$ASSET_NAME" --repo "$repo" --verify-tag --draft \
-            --title "MineRust $tag" --generate-notes
+          gh release create "$tag" "$ASSET_NAME#MineRust Setup · Windows x64" --repo "$repo" --verify-tag --draft \
+            --title "MineRust $tag" --generate-notes \
+            --notes "Download [MineRust Setup for Windows x64](https://github.com/$repo/releases/download/$tag/$ASSET_NAME) and run the installer. Existing installations can update from the launcher. If you use v0.1.0, complete the setup wizard once."
           gh api "repos/$repo/releases" | jq -e --arg tag "$tag" --arg name "$ASSET_NAME" --arg hash "$digest" '
             any(.[]; .tag_name == $tag and .draft and (.prerelease | not) and
               any(.assets[]; .name == $name and .state == "uploaded" and .digest == $hash))
