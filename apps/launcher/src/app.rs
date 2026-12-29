@@ -1,6 +1,7 @@
 mod launch;
 mod library;
 mod login;
+mod runtimes;
 #[cfg(test)]
 mod tests;
 mod updater;
@@ -13,6 +14,7 @@ use crate::{
     game,
     installations::Lease,
     journal::Journal,
+    memory::Memory,
     settings::{self, Settings},
 };
 use anyhow::{Context, Result};
@@ -32,6 +34,21 @@ enum Page {
     Registration,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
+enum Section {
+    Memory,
+    Java,
+    Window,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum OptionKey {
+    AutoMemory,
+    Minimize,
+    Restore,
+    Tray,
+    Remember,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Target {
     Java,
     Install,
@@ -43,6 +60,7 @@ enum Job {
     Login,
     Restore,
     Inspect,
+    Probe,
     Download(Target),
     Removing,
     Starting,
@@ -68,6 +86,9 @@ enum Message {
     Select(Release),
     Prepared(u64, Response<Arc<Plan>>),
     Go(Page),
+    Section(Section),
+    Toggle(OptionKey, bool),
+    RefreshMemory,
     EditId(String),
     EditJava(String),
     Memory(u32),
@@ -77,6 +98,9 @@ enum Message {
     CopyJournal,
     OpenJournal,
     CloseRequested(window::Id),
+    WindowReady(window::Id),
+    #[cfg(windows)]
+    TrayFailed(window::Id),
     Link(&'static str),
     Login,
     LoginStep(u64, auth::Step),
@@ -87,7 +111,15 @@ enum Message {
     InstallVersion,
     Inspected(u64, Response<download::Estimate>),
     InstallJava,
+    ProbeJava,
+    Probed(u64, Result<PathBuf, game::Failure>),
     RescanJava,
+    ScanDisks,
+    StopScan,
+    JavaScanned(u64, bool),
+    SelectJava(PathBuf),
+    ManageJava(u32),
+    ManagedJava(u64, Response<PathBuf>),
     Progress,
     Pause(u64, bool),
     Cancel,
@@ -102,6 +134,8 @@ struct App {
     prefs: Settings,
     settings_warning: Option<&'static str>,
     draft: Settings,
+    section: Section,
+    memory: Memory,
     account: Option<Arc<Account>>,
     login: login::Login,
     releases: Vec<Release>,
@@ -113,9 +147,11 @@ struct App {
     journal_open: bool,
     journal_note: Option<&'static str>,
     minimized: Option<window::Id>,
+    window: Option<window::Id>,
     picker: Option<Picker>,
     plan: Option<Arc<Plan>>,
     verified_java: Option<PathBuf>,
+    runtimes: runtimes::Manager,
     plan_id: u64,
     loading: bool,
     page: Page,
@@ -140,7 +176,11 @@ pub fn run() -> Result<()> {
         }
         let mut tasks = vec![app.load(), app.scan_library()];
         #[cfg(windows)]
-        tasks.push(crate::instance::mark_window());
+        tasks.push(crate::instance::mark_window(
+            root.clone(),
+            app.prefs.remember_window,
+        ));
+        tasks.push(window::oldest().and_then(|id| Task::done(Message::WindowReady(id))));
         if crate::updates::SUPPORTED {
             tasks.push(app.update_launcher(updater::Action::Check));
         }
@@ -179,6 +219,8 @@ impl App {
             http,
             prefs: prefs.clone(),
             draft: prefs,
+            section: Section::Memory,
+            memory: Memory::read(),
             account: None,
             login: login::Login::default(),
             releases,
@@ -190,9 +232,11 @@ impl App {
             journal_open: false,
             journal_note: None,
             minimized: None,
+            window: None,
             picker: None,
             plan: None,
             verified_java: None,
+            runtimes: runtimes::Manager::default(),
             plan_id: 0,
             loading: true,
             page: Page::Home,
@@ -212,6 +256,16 @@ impl App {
 
     fn subscription(&self) -> Subscription<Message> {
         let mut subscriptions = vec![window::close_requests().map(Message::CloseRequested)];
+        subscriptions.push(iced::event::listen_with(|event, _, id| {
+            matches!(event, iced::Event::Window(window::Event::Focused))
+                .then_some(Message::WindowReady(id))
+        }));
+        if self.job.is_none()
+            && (self.page == Page::Settings || (self.page == Page::Home && self.prefs.auto_memory))
+        {
+            subscriptions
+                .push(iced::time::every(Duration::from_secs(5)).map(|_| Message::RefreshMemory));
+        }
         if self.journal_open {
             subscriptions.push(iced::event::listen_with(|event, _, _| match event {
                 iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
@@ -224,7 +278,10 @@ impl App {
         } else if self.picker.is_some() {
             subscriptions.push(versions::keys());
         }
-        if matches!(self.job, Some(Job::Inspect | Job::Download(_))) || self.updater.downloading() {
+        if matches!(self.job, Some(Job::Inspect | Job::Download(_)))
+            || self.updater.downloading()
+            || self.runtimes.search.is_some()
+        {
             subscriptions
                 .push(iced::time::every(Duration::from_millis(150)).map(|_| Message::Progress));
         }
@@ -271,11 +328,7 @@ impl App {
         self.loading = true;
         self.plan_id += 1;
         let id = self.plan_id;
-        let (http, root, java) = (
-            self.http.clone(),
-            self.root.clone(),
-            self.prefs.java_path.clone(),
-        );
+        let (http, root, java) = (self.http.clone(), self.root.clone(), self.prefs.clone());
         Task::perform(
             async move {
                 report(
@@ -311,7 +364,7 @@ impl App {
         }
         let root = self.root.clone();
         let http = self.http.clone();
-        let java = self.prefs.java_path.clone();
+        let java = self.prefs.clone();
         self.library.checking = Some(version.to_owned());
         self.journal.info("Начата проверка файлов");
         self.progress = Progress::default();
@@ -370,11 +423,22 @@ impl App {
         if self.job == Some(Job::Restarting) {
             return Ok(Task::none());
         }
+        if let Message::WindowReady(id) = message {
+            self.window = Some(id);
+            self.minimized = None;
+            return Ok(Task::none());
+        }
+        #[cfg(windows)]
+        if let Message::TrayFailed(id) = message {
+            self.journal
+                .error("Значок в трее недоступен. Окно свёрнуто на панель задач.");
+            return Ok(window::minimize(id, true));
+        }
         if self.job.is_some()
             && !(self.can_browse()
                 && matches!(
                     message,
-                    Message::Go(Page::Home | Page::Library | Page::Settings)
+                    Message::Go(Page::Home | Page::Library | Page::Settings) | Message::Section(_)
                 ))
             && !matches!(
                 &message,
@@ -391,6 +455,10 @@ impl App {
                     | Message::SignedIn(..)
                     | Message::Inspected(..)
                     | Message::Installed(..)
+                    | Message::ManagedJava(..)
+                    | Message::Probed(..)
+                    | Message::JavaScanned(..)
+                    | Message::StopScan
                     | Message::Exited(..)
                     | Message::Catalog(..)
                     | Message::Prepared(..)
@@ -400,7 +468,31 @@ impl App {
             return Ok(Task::none());
         }
         match message {
+            Message::Progress => self.runtimes.collect(self.required_java()),
+            Message::JavaScanned(id, ok) => self.runtimes.finish(id, ok, self.required_java()),
+            Message::Section(section) => return Ok(self.select_section(section)),
+            Message::ScanDisks => return Ok(self.scan_java(true)),
+            Message::StopScan => {
+                self.runtimes.collect(self.required_java());
+                self.runtimes.stop();
+            }
+            Message::SelectJava(exe) => self.select_java(exe)?,
+            Message::EditJava(path) => {
+                self.draft.java_path = path;
+                self.draft.java_major = None;
+            }
             Message::CloseRequested(id) => {
+                #[cfg(windows)]
+                if !crate::desktop::quitting() && self.prefs.close_to_tray {
+                    self.minimized = Some(id);
+                    return Ok(crate::desktop::to_tray(id).then(move |hidden| {
+                        if hidden {
+                            Task::none()
+                        } else {
+                            Task::done(Message::TrayFailed(id))
+                        }
+                    }));
+                }
                 if matches!(self.job, Some(Job::Starting | Job::Game)) {
                     self.minimized = Some(id);
                     return Ok(window::minimize(id, true));
@@ -408,6 +500,7 @@ impl App {
                 // Invalidate queued login or download completions before the
                 // window manager receives the close command.
                 self.updater.cancel();
+                self.runtimes.stop();
                 self.login.after = None;
                 if let Some(handle) = self.abort.take() {
                     handle.abort();
@@ -536,6 +629,10 @@ impl App {
                 self.library.confirm = None;
                 self.draft = self.prefs.clone();
                 self.page = page;
+                if page == Page::Settings {
+                    self.memory = Memory::read();
+                    self.section = Section::Memory;
+                }
                 self.error = None;
                 self.notice = None;
                 if page == Page::Library {
@@ -543,8 +640,18 @@ impl App {
                 }
             }
             Message::EditId(id) => self.draft.client_id = id,
-            Message::EditJava(path) => self.draft.java_path = path,
-            Message::Memory(n) => self.draft.memory_gb = n,
+            Message::RefreshMemory => self.memory = Memory::read(),
+            Message::Memory(n) => {
+                self.draft.auto_memory = false;
+                self.draft.memory_gb = n;
+            }
+            Message::Toggle(key, enabled) => match key {
+                OptionKey::AutoMemory => self.draft.auto_memory = enabled,
+                OptionKey::Minimize => self.draft.minimize_on_launch = enabled,
+                OptionKey::Restore => self.draft.restore_on_exit = enabled,
+                OptionKey::Tray => self.draft.close_to_tray = enabled,
+                OptionKey::Remember => self.draft.remember_window = enabled,
+            },
             Message::Save(login) => {
                 self.draft.validate()?;
                 if self.draft.java_path != self.prefs.java_path && !self.draft.java_path.is_empty()
@@ -561,7 +668,7 @@ impl App {
                     )
                 }
                 let changed = self.prefs.client_id != self.draft.client_id;
-                let java = self.prefs.java_path != self.draft.java_path;
+                let java = !self.same_java();
                 self.draft.save(&self.root)?;
                 self.settings_warning = None;
                 if changed {
@@ -569,6 +676,8 @@ impl App {
                     auth::logout(&self.prefs.client_id)?;
                 }
                 self.prefs = self.draft.clone();
+                #[cfg(windows)]
+                crate::desktop::remember(self.prefs.remember_window);
                 self.journal.success("Настройки сохранены");
                 self.page = Page::Home;
                 self.error = None;
@@ -659,13 +768,42 @@ impl App {
                 });
             }
             Message::InstallJava => return Ok(self.install(Target::Java)),
-            Message::RescanJava if !self.loading && self.prefs.java_path.is_empty() => {
+            Message::ProbeJava => return self.probe_draft(),
+            Message::Probed(id, result) if self.job == Some(Job::Probe) && self.job_id == id => {
+                self.abort = None;
+                self.job = None;
+                match result {
+                    Ok(exe) => {
+                        self.verified_java = Some(exe);
+                        self.journal.success("Проверена выбранная Java");
+                        self.notice = Some("Java проверена и готова к запуску".to_owned());
+                    }
+                    Err(reason) => {
+                        self.verified_java = None;
+                        self.launch_failed(reason);
+                    }
+                }
+            }
+            Message::ManageJava(major) => return self.manage_java(major),
+            Message::ManagedJava(id, result)
+                if self.job_id == id && self.runtimes.installing.is_some() =>
+            {
+                return Ok(self.finish_java(result));
+            }
+            Message::RescanJava => {
+                let scan = self.scan_java(false);
+                if self.loading
+                    || !self.prefs.java_path.is_empty()
+                    || !self.selected().is_some_and(|r| r.supported())
+                {
+                    return Ok(scan);
+                }
                 self.verified_java = None;
                 self.library.checks.clear();
                 self.error = None;
                 self.notice = None;
                 self.fallback = self.plan.take();
-                return Ok(self.prepare());
+                return Ok(Task::batch([scan, self.prepare()]));
             }
             Message::Pause(id, paused)
                 if id == self.job_id && matches!(self.job, Some(Job::Download(_))) =>
@@ -683,6 +821,7 @@ impl App {
                     abort.abort();
                     self.job_id += 1;
                     let previous = self.job.take();
+                    self.runtimes.installing = None;
                     self.login.after = None;
                     self.journal.info("Операция отменена");
                     self.library.checking = None;
@@ -711,11 +850,21 @@ impl App {
             Message::Spawned(id) if id == self.job_id && self.job == Some(Job::Starting) => {
                 self.job = Some(Job::Game);
                 self.journal.success("Процесс игры запущен");
+                if self.prefs.minimize_on_launch
+                    && self.minimized.is_none()
+                    && let Some(id) = self.window
+                {
+                    self.minimized = Some(id);
+                    return Ok(window::minimize(id, true));
+                }
             }
             Message::Exited(id, result)
                 if id == self.job_id && matches!(self.job, Some(Job::Starting | Job::Game)) =>
             {
                 self.job = None;
+                #[cfg(windows)]
+                crate::desktop::playing(false);
+                let restore = self.prefs.restore_on_exit || result.is_err();
                 match result {
                     Ok(()) => {
                         self.journal.success("Игра закрыта штатно");
@@ -723,7 +872,12 @@ impl App {
                     }
                     Err(reason) => self.launch_failed(reason),
                 }
-                if let Some(window) = self.minimized.take() {
+                if let Some(window) = self.minimized.take().or(self.window)
+                    && restore
+                {
+                    #[cfg(windows)]
+                    return Ok(crate::desktop::restore(window));
+                    #[cfg(not(windows))]
                     return Ok(window::minimize(window, false));
                 }
             }

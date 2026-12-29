@@ -13,10 +13,10 @@ pub(super) fn time_left(seconds: u64) -> String {
 impl App {
     pub(super) fn download_footer(&self, target: Target, info: Transfer) -> Ui<'_> {
         let subject = if target == Target::Java {
-            self.plan.as_ref().map_or_else(
-                || "Java".into(),
-                |plan| format!("Java {}", plan.version.java_version.major_version),
-            )
+            self.runtimes
+                .installing
+                .or_else(|| self.required_java())
+                .map_or_else(|| "Java".into(), |major| format!("Java {major}"))
         } else {
             format!("Minecraft {}", self.prefs.version)
         };

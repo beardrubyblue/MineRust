@@ -79,7 +79,7 @@ async fn render_previews() {
         render(&app, &destination, "updating", 840, 540);
         app.updater.state = State::Ready(release);
         render(&app, &destination, "restart", 840, 540);
-        app.updater.state = State::NoRelease;
+        app.updater.state = State::Idle;
     }
     let _ = app.update(Message::ToggleVersions);
     let _ = app.update(Message::FilterVersions("1.21".into()));
@@ -97,11 +97,45 @@ async fn render_previews() {
         other: vec![],
     };
     app.plan = Some(Arc::new(example));
+    app.memory = Memory {
+        total: 16 << 30,
+        available: 9 << 30,
+    };
     snapshot(&app, "settings");
     render(&app, &destination, "settings-small", 840, 540);
+    app.draft.auto_memory = false;
+    app.draft.memory_gb = 12;
+    render(&app, &destination, "manual-memory", 840, 540);
+    app.draft = app.prefs.clone();
+    app.section = Section::Window;
+    render(&app, &destination, "behavior", 840, 540);
+    app.section = Section::Java;
+    app.runtimes.rows = vec![crate::java::Runtime {
+        exe: r"C:\Users\Player\AppData\Roaming\PrismLauncher\java\java-runtime-delta\bin\java.exe"
+            .into(),
+        version: "21.0.13.1".into(),
+        major: 21,
+        arch: "x64",
+        origin: crate::java::Origin::External,
+    }];
+    app.runtimes.status = Some("Поиск на дисках завершён");
+    snapshot(&app, "java-manager");
+    app.select_java(app.runtimes.rows[0].exe.clone()).unwrap();
+    snapshot(&app, "java-choice");
+    app.draft = app.prefs.clone();
     let example = Arc::get_mut(app.plan.as_mut().unwrap()).unwrap();
     example.java_source = crate::java::Source::System("21.0.13".into());
     example.java = r"C:\Program Files\Java\jdk-21\bin\java.exe".into();
+    app.runtimes.rows.insert(
+        0,
+        crate::java::Runtime {
+            exe: example.java.clone(),
+            version: "21.0.13".into(),
+            major: 21,
+            arch: "x64",
+            origin: crate::java::Origin::System,
+        },
+    );
     render(&app, &destination, "java-system", 840, 540);
     app.plan = selected;
     let _ = app.update(Message::Go(Page::Account));

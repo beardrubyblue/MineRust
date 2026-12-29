@@ -11,7 +11,8 @@ use windows_sys::Win32::{
     Foundation::{CloseHandle, HANDLE, HWND, LPARAM, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT},
     System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject},
     UI::WindowsAndMessaging::{
-        EnumWindows, GetPropW, IsIconic, SW_RESTORE, SetForegroundWindow, SetPropW, ShowWindowAsync,
+        EnumWindows, GetPropW, IsIconic, IsWindowVisible, SW_RESTORE, SW_SHOW, SetForegroundWindow,
+        SetPropW, ShowWindowAsync,
     },
 };
 use windows_sys::core::{PCWSTR, w};
@@ -84,23 +85,33 @@ unsafe extern "system" fn activate(hwnd: HWND, _: LPARAM) -> i32 {
         }
         if IsIconic(hwnd) != 0 {
             ShowWindowAsync(hwnd, SW_RESTORE);
+        } else if IsWindowVisible(hwnd) == 0 {
+            ShowWindowAsync(hwnd, SW_SHOW);
         }
         SetForegroundWindow(hwnd);
     }
     0
 }
 
-pub fn mark_window<Message: Send + 'static>() -> Task<Message> {
+pub fn mark_window<Message: Send + 'static>(
+    root: std::path::PathBuf,
+    remember: bool,
+) -> Task<Message> {
     use window::raw_window_handle::RawWindowHandle;
     window::oldest()
-        .and_then(|id| {
-            window::run(id, |native| {
+        .and_then(move |id| {
+            let root = root.clone();
+            window::run(id, move |native| {
                 if let Ok(handle) = native.window_handle()
                     && let RawWindowHandle::Win32(window) = handle.as_raw()
                 {
                     // SAFETY: the borrowed window is alive for this callback. The
                     // property is a constant marker, never dereferenced.
-                    unsafe { SetPropW(window.hwnd.get() as HWND, WINDOW, ptr::dangling_mut()) };
+                    unsafe {
+                        let hwnd = window.hwnd.get() as HWND;
+                        SetPropW(hwnd, WINDOW, ptr::dangling_mut());
+                        crate::desktop::attach(hwnd, root, remember);
+                    }
                 }
             })
         })

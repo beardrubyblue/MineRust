@@ -265,6 +265,8 @@ fn settings_cancel_discards_changes_and_save_persists_memory() {
     click(&mut app, "Настройки");
     assert_eq!(app.page, Page::Settings);
     let _ = app.update(Message::Memory(7));
+    click(&mut app, "Менеджер Java");
+    app.runtimes.stop();
     let _ = app.update(Message::EditJava("example".into()));
     click(&mut app, "Выбирать автоматически");
     assert!(app.draft.java_path.is_empty());

@@ -30,7 +30,11 @@ fn java(path: &Path) -> Command {
 }
 
 pub async fn check_java(plan: &Plan) -> Result<(), Failure> {
-    let mut child = java(&plan.java)
+    probe_java(&plan.java, plan.version.java_version.major_version).await
+}
+
+pub async fn probe_java(exe: &Path, expected: u32) -> Result<(), Failure> {
+    let mut child = java(exe)
         .args(["-XshowSettings:properties", "-version"])
         .stderr(Stdio::piped())
         .kill_on_drop(true)
@@ -56,7 +60,7 @@ pub async fn check_java(plan: &Plan) -> Result<(), Failure> {
         {
             return Err(Failure::JavaProbe);
         }
-        validate_java(&bytes, plan.version.java_version.major_version)
+        validate_java(&bytes, expected)
     })
     .await
     .map_err(|_| Failure::JavaTimeout)?
@@ -205,7 +209,7 @@ mod tests {
         let account = Account::fixture();
         for (id, major) in [("1.21.1", 21), ("1.20.1", 17)] {
             let release = releases.iter().find(|r| r.id == id).unwrap();
-            let plan = crate::catalog::prepare(&http, &root, release, "")
+            let plan = crate::catalog::prepare(&http, &root, release, &Settings::default())
                 .await
                 .unwrap();
             let prefs = Settings {

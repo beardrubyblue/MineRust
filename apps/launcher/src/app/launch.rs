@@ -33,10 +33,11 @@ impl App {
                 _ => {}
             }
         }
+        self.memory = crate::memory::Memory::read();
         self.journal.prepare(
             &plan.version.id,
             plan.version.java_version.major_version,
-            self.prefs.memory_gb,
+            self.memory.limit(&self.prefs),
         );
         self.journal.info(match target {
             Target::Java => "Подготовка Java",
@@ -88,6 +89,7 @@ impl App {
             (Some(Job::Download(Target::Java)), Ok(_)) => {
                 self.journal.success("Java проверена и готова к запуску");
                 self.notice = Some("Java проверена и готова к запуску".into());
+                return Ok(Task::batch([self.scan_library(), self.scan_java(false)]));
             }
             (Some(Job::Download(Target::Install)), Ok(Some(_))) => {
                 self.journal.success("Установка завершена без запуска игры");
@@ -114,7 +116,19 @@ impl App {
     pub(super) fn launch_verified(&mut self, lease: Arc<Lease>) -> Result<Task<Message>> {
         let plan = self.plan.clone().context("Выберите версию")?;
         let account = self.account.clone().context("Войдите в Microsoft")?;
-        let prefs = self.prefs.clone();
+        let mut prefs = self.prefs.clone();
+        // A large download or sign-in can take minutes. Re-evaluate the heap
+        // at the actual launch without overwriting the user's manual setting.
+        let previous = self.memory.limit(&prefs);
+        self.memory = crate::memory::Memory::read();
+        prefs.memory_gb = self.memory.limit(&prefs);
+        if previous != prefs.memory_gb {
+            self.journal.prepare(
+                &plan.version.id,
+                plan.version.java_version.major_version,
+                prefs.memory_gb,
+            );
+        }
         Ok(self.start(
             lease,
             async move { game::start(&plan, &prefs, &account).await },
@@ -131,6 +145,8 @@ impl App {
         self.job_id += 1;
         let id = self.job_id;
         self.job = Some(Job::Starting);
+        #[cfg(windows)]
+        crate::desktop::playing(true);
         self.journal.success("Java и файлы игры проверены");
         self.journal.info("Запуск процесса игры");
         Task::stream(iced::stream::channel(2, async move |mut sender| {

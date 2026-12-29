@@ -46,7 +46,15 @@ fn is_default_id(id: &str) -> bool {
 pub struct Settings {
     pub version: String,
     pub memory_gb: u32,
+    // Files from v0.1.1 already contain a user-visible manual limit.
+    #[serde(default)]
+    pub auto_memory: bool,
     pub java_path: String,
+    pub java_major: Option<u32>,
+    pub minimize_on_launch: bool,
+    pub restore_on_exit: bool,
+    pub close_to_tray: bool,
+    pub remember_window: bool,
     #[serde(skip_serializing_if = "is_default_id")]
     pub client_id: String,
 }
@@ -56,7 +64,13 @@ impl Default for Settings {
         Self {
             version: "1.21.1".into(),
             memory_gb: 4,
+            auto_memory: true,
             java_path: String::new(),
+            java_major: None,
+            minimize_on_launch: false,
+            restore_on_exit: true,
+            close_to_tray: false,
+            remember_window: true,
             client_id: String::new(),
         }
     }
@@ -70,6 +84,16 @@ pub fn data_root() -> Result<PathBuf> {
 }
 
 impl Settings {
+    // Older manually typed paths have no known major. Keep their original
+    // semantics until the user picks a specific runtime in the manager.
+    pub fn java_for(&self, major: u32) -> &str {
+        if self.java_major.is_none_or(|v| v == major) {
+            &self.java_path
+        } else {
+            ""
+        }
+    }
+
     fn parse(bytes: &[u8]) -> Result<Self> {
         let raw = std::str::from_utf8(bytes)?.trim_start_matches('\u{feff}');
         ensure!(!raw.trim().is_empty(), "Пустой файл настроек");
@@ -127,6 +151,9 @@ impl Settings {
             "Недопустимый номер версии"
         );
         self.java_path = self.java_path.trim().trim_matches('"').to_owned();
+        if self.java_path.is_empty() {
+            self.java_major = None;
+        }
         let local = self.client_id.trim();
         let id = if local.is_empty() {
             bundled.trim()
@@ -189,6 +216,30 @@ impl Settings {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn existing_heap_limit_is_preserved_and_window_preferences_round_trip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        assert!(Settings::load(root).unwrap().auto_memory);
+        fs::write(root.join(FILE), "memory_gb = 7\nversion = \"1.20.1\"").unwrap();
+        let mut prefs = Settings::load(root).unwrap();
+        assert!(!prefs.auto_memory);
+        assert_eq!(prefs.memory_gb, 7);
+        assert!(
+            !prefs.close_to_tray
+                && !prefs.minimize_on_launch
+                && prefs.restore_on_exit
+                && prefs.remember_window
+        );
+        prefs.auto_memory = true;
+        prefs.remember_window = false;
+        prefs.minimize_on_launch = true;
+        prefs.restore_on_exit = false;
+        prefs.close_to_tray = true;
+        prefs.save(root).unwrap();
+        assert_eq!(Settings::load(root).unwrap(), prefs);
+    }
 
     #[test]
     fn damaged_preferences_recover_previous_values_and_preserve_original_on_save() {

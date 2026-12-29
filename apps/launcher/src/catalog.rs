@@ -1,5 +1,6 @@
 use crate::download::{self, File, Source, hash_ok, relative};
 use crate::java;
+use crate::settings::Settings;
 use crate::storage::{folder, regular, replace};
 use anyhow::{Context, Result, ensure};
 use reqwest::Client;
@@ -130,7 +131,7 @@ pub struct Arguments {
     pub game: Vec<Value>,
     pub jvm: Vec<Value>,
 }
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Java {
     pub component: String,
@@ -240,7 +241,7 @@ pub fn allowed(rules: Option<&Value>) -> Result<bool> {
     Ok(allow)
 }
 
-async fn java_files(http: &Client, root: &Path, java: &Java) -> Result<(PathBuf, Vec<File>)> {
+pub async fn java_files(http: &Client, root: &Path, java: &Java) -> Result<(PathBuf, Vec<File>)> {
     let runtimes: BTreeMap<String, BTreeMap<String, Vec<Runtime>>> =
         download::json(http, RUNTIMES, None).await?;
     let src = &runtimes
@@ -272,34 +273,42 @@ async fn java_files(http: &Client, root: &Path, java: &Java) -> Result<(PathBuf,
     Ok((java, files))
 }
 
+pub async fn version_info(http: &Client, release: &Release) -> Result<Version> {
+    ensure!(release.supported(), "Выберите официальный выпуск от 1.19");
+    let version: Version = download::json(http, &release.url, Some(&release.sha1))
+        .await
+        .context("Не удалось получить описание версии")?;
+    ensure!(version.id == release.id, "Неверная версия в манифесте");
+    Ok(version)
+}
+
 pub async fn prepare(
     http: &Client,
     root: &Path,
     release: &Release,
-    java_path: &str,
+    prefs: &Settings,
 ) -> Result<Plan> {
-    prepare_with_java(http, root, release, java_path, true).await
+    prepare_with_java(http, root, release, prefs, true).await
 }
 
 pub(crate) async fn prepare_with_java(
     http: &Client,
     root: &Path,
     release: &Release,
-    java_path: &str,
+    prefs: &Settings,
     search_system: bool,
 ) -> Result<Plan> {
-    ensure!(release.supported(), "Выберите официальный выпуск от 1.19");
-    let mut version: Version = download::json(http, &release.url, Some(&release.sha1))
-        .await
-        .context("Не удалось получить описание версии")?;
-    ensure!(version.id == release.id, "Неверная версия в манифесте");
+    let mut version = version_info(http, release).await?;
+    let java_path = prefs.java_for(version.java_version.major_version);
     let src = &version.asset_index.file;
     let ((java, mut files, java_source), assets) = tokio::try_join!(
         async {
-            if !java_path.is_empty() {
+            // Selecting a MineRust runtime must keep manifest verification and
+            // follow Mojang's latest runtime for this component after an update.
+            if !java_path.is_empty() && !Path::new(java_path).starts_with(root.join("runtime")) {
                 return Ok((PathBuf::from(java_path), vec![], java::Source::Manual));
             }
-            let found = if search_system {
+            let found = if search_system && java_path.is_empty() {
                 java::discover(version.java_version.major_version).await
             } else {
                 java::Discovery::default()

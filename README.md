@@ -41,9 +41,21 @@ On Windows x64, MineRust checks [GitHub Releases](https://github.com/beardrubybl
 
 On the **Игра** (Play) tab, open **Версия игры** (Game version) and type a release number. The current release appears first until you start typing. Use the arrow keys to navigate, Enter to select, or Esc to close the list. The launcher remembers your selection.
 
-In **Настройки** (Settings), set the memory limit and leave the Java path blank for automatic selection. MineRust checks the Java environment variables, PATH, JavaSoft registry entries and common Windows installation folders for the required x64 version. Discovery skips Prism Launcher and other launchers. If no compatible system Java is available, MineRust uses its own runtime or offers **Установить Java** (Install Java).
+### Settings in the v0.1.2 development build
 
-Select **Повторить поиск** (Scan again) after installing Java. A detected runtime shows its path and **Проверить Java** (Check Java). To override automatic selection, enter the full path to `java.exe` and select **Сохранить** (Save).
+Preview [automatic memory](docs/memory.png), the [Java manager](docs/java-manager.png) and [window behavior](docs/behavior.png) with sample data.
+
+- **Память** (Memory) shows physical memory, currently available memory and the Java heap limit. New profiles use an automatic limit of 1–8 GiB. MineRust recalculates it immediately before starting the game. Existing profiles keep their previous manual limit. Turn off automatic mode to set 1–16 GiB. Windows and Java also need memory outside the heap.
+- **Менеджер Java** (Java manager) opens directly from the Java tile on the home screen. Quick discovery checks Java environment variables, PATH, the JavaSoft registry, common installation folders and MineRust's own runtimes. If no compatible system Java is available, automatic mode uses the official Mojang runtime for the selected game.
+- **Поведение окна** (Window behavior) controls minimizing on game launch, restoring after exit, hiding the launcher in the Windows notification area on × and remembering the window position and size. With the tray option enabled, click its icon to reopen MineRust or right-click for **Выйти** (Quit). Quitting is disabled while the game runs.
+
+Select **Поиск на ПК** (Search this PC) to scan accessible local drives in the background. You can stop the scan and keep the results already found. Discovery works offline and never executes a candidate. The drive scan can also list Java from Prism and other launchers. These results are for **manual selection only**. MineRust leaves other launchers' files untouched.
+
+Choose **Выбрать** (Select) beside a compatible x64 runtime. **Проверить Java** (Check Java) runs the selected executable to verify its version and architecture. Only choose executables you trust. Select **Сохранить** (Save) to use it for games requiring the same Java major version. Other releases use automatic selection. You can also enter a full path to `java.exe` or switch back with **Выбирать автоматически** (Choose automatically).
+
+Use the **Java от Mojang** panel to install or repair Java 17, Java 21 or the runtime required by your selected release. These actions verify files in the MineRust runtime directory and leave the current game and Java selection unchanged.
+
+### Check the game files
 
 Select **Проверить файлы** (Check files) on the home screen to see how many files are already valid, how much data is missing, and how much space is available. You can also run the check from the repository root.
 

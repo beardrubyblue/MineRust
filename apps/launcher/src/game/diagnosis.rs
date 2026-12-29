@@ -98,7 +98,7 @@ pub enum Failure {
 }
 
 impl Failure {
-    pub fn check_settings(self) -> bool {
+    pub fn check_runtime(self) -> bool {
         matches!(
             self,
             Self::JavaMissing
@@ -109,10 +109,21 @@ impl Failure {
                 | Self::JavaArchitecture
                 | Self::Spawn
                 | Self::Exit {
-                    cause: Cause::Heap | Cause::Memory | Cause::Version,
+                    cause: Cause::Version,
                     ..
                 }
         )
+    }
+
+    pub fn check_settings(self) -> bool {
+        self.check_runtime()
+            || matches!(
+                self,
+                Self::Exit {
+                    cause: Cause::Heap | Cause::Memory,
+                    ..
+                }
+            )
     }
 
     pub fn check_files(self) -> bool {

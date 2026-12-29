@@ -13,6 +13,174 @@ fn sample(root: &std::path::Path) -> App {
     app
 }
 
+#[test]
+fn window_actions_follow_process_events_and_restore_after_failure() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = sample(temp.path());
+    let window = window::Id::unique();
+    let _ = app.update(Message::WindowReady(window));
+    app.prefs.minimize_on_launch = true;
+    app.prefs.restore_on_exit = false;
+    app.job = Some(Job::Starting);
+    app.job_id = 5;
+    assert_eq!(app.update(Message::Spawned(4)).units(), 0);
+    assert!(app.minimized.is_none());
+    assert!(app.update(Message::Spawned(5)).units() > 0);
+    assert_eq!(app.minimized, Some(window));
+    assert_eq!(app.update(Message::Exited(5, Ok(()))).units(), 0);
+    assert!(app.minimized.is_none());
+    app.job = Some(Job::Starting);
+    assert!(app.update(Message::Exited(5, Err(Failure::Spawn))).units() > 0);
+    assert!(app.error.is_some());
+}
+
+#[cfg(windows)]
+#[test]
+fn hiding_in_the_tray_preserves_an_active_transfer() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = sample(temp.path());
+    app.prefs.close_to_tray = true;
+    let _ = app.job(Job::Download(Target::Install), Task::none());
+    let id = app.job_id;
+    let window = window::Id::unique();
+    assert!(app.update(Message::CloseRequested(window)).units() > 0);
+    assert_eq!(app.job_id, id);
+    assert!(app.abort.is_some());
+    assert_eq!(app.minimized, Some(window));
+}
+
+#[test]
+fn choosing_an_external_runtime_is_explicit_and_scoped_to_its_major() {
+    use crate::java::{Origin, Runtime};
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = sample(dir.path());
+    let size = Size::new(1040., 654.);
+    let [open] = click_label(&app, size, "Среда Java").try_into().unwrap();
+    let _ = app.update(open);
+    assert_eq!(app.section, Section::Java);
+    app.runtimes.stop();
+    let path = dir.path().join("PrismLauncher/java/bin/java.exe");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "test marker").unwrap();
+    app.runtimes.rows.push(Runtime {
+        exe: path.clone(),
+        version: "21.0.13".into(),
+        major: 21,
+        arch: "x64",
+        origin: Origin::External,
+    });
+    assert!(app.draft.java_path.is_empty());
+    let [select] = click_label(&app, size, "Выбрать").try_into().unwrap();
+    let _ = app.update(select);
+    assert!(app.prefs.java_path.is_empty());
+    assert!(app.draft.java_for(17).is_empty());
+    assert_eq!(app.draft.java_for(21), path.to_string_lossy());
+    assert!(matches!(
+        click_label(&app, size, "Проверить Java").as_slice(),
+        [Message::ProbeJava]
+    ));
+    let task = app.update(Message::ProbeJava);
+    assert_eq!(app.job, Some(Job::Probe));
+    let id = app.job_id;
+    let _ = app.update(Message::Cancel);
+    let _ = app.update(Message::Probed(id, Ok(path.clone())));
+    assert!(app.verified_java.is_none());
+    drop(task);
+    let _ = app.update(Message::Save(false));
+    assert!(app.error.is_none());
+    assert_eq!(
+        Settings::load(dir.path()).unwrap().java_for(21),
+        path.to_string_lossy()
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "test marker");
+    app.plan = Some(Arc::new(sample_plan(dir.path(), "1.20.1")));
+    assert!(app.select_java(path).is_err());
+}
+
+#[tokio::test]
+async fn local_scan_does_not_depend_on_the_catalog_and_can_be_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = App::new(dir.path().into(), download::client().unwrap());
+    app.loading = false;
+    let job = app.update(Message::Section(Section::Java));
+    drive(&mut app, job).await;
+    assert!(!app.loading && app.runtimes.status.is_some() && app.plan.is_none());
+    let [scan] = click_label(&app, Size::new(840., 540.), "Поиск на ПК")
+        .try_into()
+        .unwrap();
+    let _task = app.update(scan);
+    assert!(app.runtimes.full);
+    let [stop] = click_label(&app, Size::new(840., 540.), "Остановить")
+        .try_into()
+        .unwrap();
+    let _ = app.update(stop);
+    assert!(app.runtimes.search.is_none());
+    let _ = app.update(Message::JavaScanned(2, true));
+    assert_eq!(app.runtimes.status, Some("Поиск остановлен"));
+    assert!(app.prefs.java_path.is_empty() && app.draft.java_path.is_empty());
+    assert!(!dir.path().join("settings.toml").exists());
+}
+
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "Checks official Java 17 and repair in a disposable MineRust profile"]
+async fn manager_installs_and_repairs_other_major_without_changing_selection() {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = sample(root.path());
+    app.account = None;
+    app.releases = catalog::releases(&app.http).await.unwrap();
+    app.page = Page::Settings;
+    app.section = Section::Java;
+    let prefs = app.prefs.clone();
+    let task = app.update(Message::ManageJava(17));
+    assert_eq!(app.runtimes.installing, Some(17));
+    drive(&mut app, task).await;
+    assert!(app.error.is_none(), "{:?}", app.error);
+    let exe = app.verified_java.clone().unwrap();
+    assert!(exe.starts_with(root.path().join("runtime")));
+    assert!(
+        app.runtimes
+            .rows
+            .iter()
+            .any(|r| r.major == 17 && r.origin == crate::java::Origin::Managed)
+    );
+    std::fs::write(&exe, "broken").unwrap();
+    let task = app.update(Message::ManageJava(17));
+    drive(&mut app, task).await;
+    assert!(app.error.is_none(), "{:?}", app.error);
+    game::probe_java(&exe, 17).await.unwrap();
+    assert!(app.job.is_none() && app.runtimes.installing.is_none());
+    assert_eq!(app.prefs, prefs);
+    assert_eq!(app.required_java(), Some(21));
+    assert!(!root.path().join("versions").exists());
+    // A second disposable profile treats this runtime as an external Java.
+    // Verify the explicit offline button without executing anyone's real JDK.
+    let second = tempfile::tempdir().unwrap();
+    let mut offline = App::new(second.path().into(), download::client().unwrap());
+    offline.loading = false;
+    offline.page = Page::Settings;
+    offline.section = Section::Java;
+    let mut runtime = app
+        .runtimes
+        .rows
+        .iter()
+        .find(|r| r.major == 17 && r.origin == crate::java::Origin::Managed)
+        .unwrap()
+        .clone();
+    runtime.origin = crate::java::Origin::External;
+    let path = runtime.exe.clone();
+    offline.runtimes.rows.push(runtime);
+    offline.select_java(path.clone()).unwrap();
+    let [check] = click_label(&offline, Size::new(840., 540.), "Проверить Java")
+        .try_into()
+        .unwrap();
+    let task = offline.update(check);
+    drive(&mut offline, task).await;
+    assert!(offline.error.is_none(), "{:?}", offline.error);
+    assert_eq!(offline.verified_java, Some(path));
+    assert!(offline.prefs.java_path.is_empty());
+}
+
 fn finishing_download(root: &std::path::Path) -> App {
     let mut app = sample(root);
     app.prefs.client_id = "00000000-0000-4000-8000-000000000001".into();
@@ -33,6 +201,7 @@ fn automatic_java_settings_offer_a_check_for_system_and_installed_runtimes() {
     let mut app = sample(temp.path());
     app.releases = example_releases();
     let _ = app.update(Message::Go(Page::Settings));
+    app.section = Section::Java;
     let size = Size::new(840., 540.);
     for (source, label) in [
         (
@@ -195,7 +364,7 @@ async fn bad_custom_java_stops_before_client_download_and_releases_the_lease() {
     assert!(!app.journal_open && app.error.is_some());
     assert!(matches!(
         click_label(&app, Size::new(840., 540.), "К настройкам").as_slice(),
-        [Message::Go(Page::Settings)]
+        [Message::Section(Section::Java)]
     ));
 }
 
@@ -292,7 +461,7 @@ async fn install_and_verify_java() {
     let releases = catalog::releases(&http).await.unwrap();
     let release = releases.iter().find(|r| r.id == "1.21.1").unwrap();
     // Always use the isolated runtime, even on a developer PC with a system JDK.
-    let plan = catalog::prepare_with_java(&http, root.path(), release, "", false)
+    let plan = catalog::prepare_with_java(&http, root.path(), release, &Settings::default(), false)
         .await
         .unwrap();
     let runtime = &plan.files[..plan.runtime_count];
@@ -306,9 +475,15 @@ async fn install_and_verify_java() {
         found.selected.is_some(),
         "A complete x64 JDK must be recognized"
     );
-    let again = catalog::prepare_with_java(&http, root.path(), release, "", false)
+    let selected = Settings {
+        java_path: plan.java.to_string_lossy().to_string(),
+        java_major: Some(21),
+        ..Default::default()
+    };
+    let again = catalog::prepare(&http, root.path(), release, &selected)
         .await
         .unwrap();
+    assert_eq!(again.runtime_count, runtime.len());
     assert!(matches!(
         again.java_source,
         crate::java::Source::Managed { present: true, .. }

@@ -1,6 +1,8 @@
 //! Passive discovery only. Never run executables while scanning the system.
 //! The existing Java probe still runs before downloading or launching the game.
-use std::path::PathBuf;
+mod inventory;
+pub use inventory::{Origin, Runtime, Search, display_path};
+use std::path::{Path, PathBuf};
 
 #[derive(Debug)]
 pub enum Source {
@@ -87,8 +89,7 @@ fn candidates() -> Vec<PathBuf> {
     list
 }
 
-#[cfg(any(windows, test))]
-fn allowed(path: &std::path::Path) -> bool {
+fn allowed(path: &Path) -> bool {
     #[cfg(windows)]
     {
         use std::path::{Component, Prefix};
@@ -103,89 +104,75 @@ fn allowed(path: &std::path::Path) -> bool {
         && !path.components().any(|part| {
             let name = part.as_os_str().to_string_lossy().to_ascii_lowercase();
             name.contains("launcher")
-                || matches!(name.as_str(), ".minecraft" | "minerust" | "prism")
+                || matches!(
+                    name.as_str(),
+                    ".minecraft"
+                        | "minecraft"
+                        | "minerust"
+                        | "prism"
+                        | "multimc"
+                        | "polymc"
+                        | "curseforge"
+                        | "modrinthapp"
+                        | "atlauncher"
+                        | ".lunarclient"
+                        | ".feather"
+                        | ".tlauncher"
+                        | ".technic"
+                )
         })
 }
 
-#[cfg(any(windows, test))]
-fn x64_image(path: &std::path::Path) -> bool {
+fn architecture(path: &Path) -> Option<&'static str> {
     use std::io::{Read, Seek, SeekFrom};
     // Mojang's jlink runtime omits OS_ARCH in its release file. Inspect the
     // Windows PE machine field without starting anything discovered on PATH.
-    let Ok(mut file) = std::fs::File::open(path) else {
-        return false;
-    };
+    let mut file = std::fs::File::open(path).ok()?;
     let mut dos = [0; 64];
     if file.read_exact(&mut dos).is_err() || &dos[..2] != b"MZ" {
-        return false;
+        return None;
     }
     let offset = u32::from_le_bytes(dos[60..64].try_into().unwrap());
     let mut header = [0; 6];
-    file.seek(SeekFrom::Start(u64::from(offset))).is_ok()
-        && file.read_exact(&mut header).is_ok()
-        && &header == b"PE\0\0\x64\x86"
+    file.seek(SeekFrom::Start(u64::from(offset))).ok()?;
+    file.read_exact(&mut header).ok()?;
+    match &header {
+        b"PE\0\0\x64\x86" => Some("x64"),
+        b"PE\0\0\x4c\x01" => Some("x86"),
+        b"PE\0\0\x64\xaa" => Some("ARM64"),
+        _ => None,
+    }
+}
+
+#[cfg(not(windows))]
+fn candidates() -> Vec<PathBuf> {
+    Vec::new()
+}
+
+fn system_runtimes(paths: impl IntoIterator<Item = PathBuf>) -> impl Iterator<Item = Runtime> {
+    let mut seen = std::collections::HashSet::new();
+    paths.into_iter().filter_map(move |path| {
+        if !allowed(&path) || !path.is_file() {
+            return None;
+        }
+        let exe = path.canonicalize().ok()?;
+        if !allowed(&exe) || !seen.insert(exe.clone()) {
+            return None;
+        }
+        Runtime::read(exe, Origin::System)
+    })
 }
 
 #[cfg(any(windows, test))]
 pub(crate) fn select(paths: impl IntoIterator<Item = PathBuf>, expected: u32) -> Discovery {
-    use std::fs;
     let mut result = Discovery::default();
-    let mut seen = std::collections::HashSet::new();
-    for path in paths {
-        if !allowed(&path) || !path.is_file() {
-            continue;
-        }
-        let Ok(exe) = path.canonicalize() else {
-            continue;
-        };
-        if !allowed(&exe) || !seen.insert(exe.clone()) {
-            continue;
-        }
-        let Some(home) = exe.parent().and_then(|dir| dir.parent()) else {
-            continue;
-        };
-        if !x64_image(&exe)
-            || !x64_image(&home.join("bin/server/jvm.dll"))
-            || !home.join("lib/modules").is_file()
-        {
-            continue;
-        }
-        let release = home.join("release");
-        if !fs::metadata(&release).is_ok_and(|m| m.is_file() && m.len() <= 128 * 1024) {
-            continue;
-        }
-        let Ok(data) = fs::read_to_string(release) else {
-            continue;
-        };
-        let prop = |key: &str| {
-            data.lines()
-                .filter_map(|line| line.split_once('='))
-                .find(|(k, _)| k.trim() == key)
-                .map(|(_, v)| v.trim().trim_matches('"'))
-        };
-        if !matches!(prop("OS_ARCH"), None | Some("amd64" | "x86_64" | "x64")) {
-            continue;
-        }
-        let Some(version) = prop("JAVA_VERSION").filter(|s| {
-            s.len() <= 48
-                && s.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b".+-_".contains(&b))
-        }) else {
-            continue;
-        };
-        let Some(major) = version
-            .split(['.', '-', '+'])
-            .next()
-            .and_then(|v| v.parse::<u32>().ok())
-        else {
-            continue;
-        };
-        if major == expected {
-            result.selected = Some((exe, version.to_owned()));
+    for runtime in system_runtimes(paths).filter(|r| r.arch == "x64") {
+        if runtime.major == expected {
+            result.selected = Some((runtime.exe, runtime.version));
             break;
         }
-        if !result.other.contains(&major) {
-            result.other.push(major);
+        if !result.other.contains(&runtime.major) {
+            result.other.push(runtime.major);
         }
     }
     result
@@ -250,5 +237,48 @@ mod tests {
             Some((good.canonicalize().unwrap(), "21.0.13".into()))
         );
         assert!(!allowed(std::path::Path::new("bin/java.exe")));
+        let scan = Search::default();
+        scan.walk(vec![temp.path().into()], Origin::External, None);
+        let rows = scan.drain();
+        assert_eq!(rows.len(), 4);
+        let prism = rows
+            .iter()
+            .find(|r| r.path().contains("PrismLauncher"))
+            .unwrap();
+        assert!(prism.compatible(Some(21)));
+        assert!(!prism.compatible(Some(17)));
+        assert_eq!(prism.origin, Origin::External);
+        assert!(select([prism.exe.clone()], 21).selected.is_none());
+        let stopped = Search::default();
+        stopped.cancel();
+        stopped.walk(vec![temp.path().into()], Origin::External, None);
+        assert_eq!(stopped.count(), 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "Read-only scan of local drives. Never executes detected programs."]
+    fn scan_local_disks() {
+        let dir = tempfile::tempdir().unwrap();
+        let scan = Search::default();
+        scan.run(dir.path(), true, vec![]);
+        let rows = scan.drain();
+        let prism = rows
+            .iter()
+            .filter(|r| r.path().to_ascii_lowercase().contains("prismlauncher"))
+            .collect::<Vec<_>>();
+        assert!(
+            prism
+                .iter()
+                .all(|r| r.origin == Origin::External && !allowed(&r.exe))
+        );
+        eprintln!(
+            "{} folders, {} Java entries, {} Prism, {} compatible Prism",
+            scan.count(),
+            rows.len(),
+            prism.len(),
+            prism.iter().filter(|r| r.compatible(Some(21))).count()
+        );
+        assert!(scan.count() > 0);
     }
 }

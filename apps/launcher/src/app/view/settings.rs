@@ -1,5 +1,5 @@
 use super::*;
-use iced::widget::column;
+use iced::widget::{column, toggler};
 
 fn screen<'a>(content: impl Into<Ui<'a>>) -> Ui<'a> {
     let area = container(content).width(Fill).max_width(802);
@@ -15,14 +15,90 @@ fn heading(title: &'static str) -> Ui<'static> {
     text(title).size(30).font(BOLD).into()
 }
 
-fn section(symbol: &str, title: &'static str) -> Ui<'static> {
-    row![accent(symbol, 21.), text(title).size(17).font(MED)]
-        .spacing(11)
-        .align_y(Center)
-        .into()
-}
-
 impl App {
+    fn switch(&self, key: OptionKey, value: bool, enabled: bool) -> Ui<'static> {
+        let enabled = enabled && self.job.is_none();
+        toggler(value)
+            .size(22)
+            .on_toggle_maybe(enabled.then_some(move |value| Message::Toggle(key, value)))
+            .style(move |theme, status| {
+                let mut style = toggler::default(theme, status);
+                let hover = matches!(status, toggler::Status::Hovered { .. });
+                style.background = match (value && enabled, hover) {
+                    (true, true) => color!(0xffce98),
+                    (true, false) => GOLD,
+                    (false, true) => color!(0x536580),
+                    _ => color!(0x39465d),
+                }
+                .into();
+                style.foreground = if !enabled {
+                    MUTED
+                } else if value {
+                    INK
+                } else {
+                    FG
+                }
+                .into();
+                style
+            })
+            .into()
+    }
+
+    fn window_settings(&self) -> Ui<'_> {
+        let option = |key, value, enabled, title: &'static str, desc: &'static str| {
+            row![
+                column![
+                    text(title).size(16).font(MED),
+                    text(desc).size(13).color(MUTED)
+                ]
+                .width(Fill)
+                .spacing(2),
+                self.switch(key, value, enabled)
+            ]
+            .spacing(18)
+            .align_y(Center)
+        };
+        let prefs = &self.draft;
+        let mut rows = column![
+            option(
+                OptionKey::Minimize,
+                prefs.minimize_on_launch,
+                true,
+                "Сворачивать при запуске игры",
+                "После запуска Minecraft окно свернётся на панель задач."
+            ),
+            separator(),
+            option(
+                OptionKey::Restore,
+                prefs.restore_on_exit,
+                true,
+                "Возвращать окно после игры",
+                "При ошибке запуска окно вернётся в любом случае."
+            ),
+        ]
+        .spacing(8);
+        if cfg!(windows) {
+            rows = rows
+                .push(separator())
+                .push(option(
+                    OptionKey::Tray,
+                    prefs.close_to_tray,
+                    true,
+                    "Закрывать в трей",
+                    "Кнопка × скроет окно. Открыть MineRust или выйти можно через значок в трее.",
+                ))
+                .push(separator())
+                .push(option(
+                    OptionKey::Remember,
+                    prefs.remember_window,
+                    true,
+                    "Запоминать размер и положение",
+                    "При следующем запуске окно откроется на прежнем месте.",
+                ));
+        }
+        container(rows).padding([12, 20]).style(panel).into()
+    }
+
     fn memory(&self) -> Ui<'_> {
         let n = self.draft.memory_gb;
         let step = |icon_name: &str, caption: &'static str, value: u32| {
@@ -61,182 +137,84 @@ impl App {
                 style.handle.border_width = 1.;
                 style
             });
-        column![
-            row![
-                section(MEMORY, "Память для игры"),
-                space::horizontal(),
-                buttons
-            ]
-            .align_y(Center),
-            row![label("1 ГБ"), slider, label("16 ГБ")]
-                .align_y(Center)
-                .spacing(18)
-        ]
-        .spacing(14)
-        .into()
-    }
-
-    fn java_settings(&self) -> Ui<'_> {
-        let path = &self.draft.java_path;
-        let automatic = path.trim().is_empty();
-        let same_path = self.prefs.java_path == *path;
-        use crate::java::Source;
-        let active = self.plan.as_ref().filter(|_| same_path);
-        let verified = active.is_some_and(|p| self.verified_java.as_ref() == Some(&p.java));
-        let present = verified
-            || active.is_some_and(|p| {
-                matches!(
-                    &p.java_source,
-                    Source::System(_) | Source::Managed { present: true, .. }
-                )
-            });
-        let install = automatic && !present;
-        let title = row![
-            section(CUP, "Среда Java"),
-            space::horizontal(),
-            text(
-                self.plan
-                    .as_ref()
-                    .map(|plan| format!(
-                        "Требуется Java {} x64",
-                        plan.version.java_version.major_version
-                    ))
-                    .unwrap_or_default()
-            )
-            .size(15)
-            .font(MED)
-            .color(MUTED)
-        ]
-        .align_y(Center);
-        let detected = active.filter(|_| automatic && present).map(|p| {
-            let path = p.java.to_string_lossy();
-            path.strip_prefix(r"\\?\").unwrap_or(&path).to_owned()
-        });
-        let placeholder = detected
-            .as_deref()
-            .unwrap_or("Автоматически по версии игры");
-        let edit = text_input(placeholder, path)
-            .style(input)
-            .padding(12)
-            .size(15)
-            .on_input_maybe(self.job.is_none().then_some(Message::EditJava));
-        let edit: Ui = if let Some(location) = detected {
-            tooltip(
-                edit,
-                container(
-                    text(location)
-                        .size(13)
-                        .wrapping(text::Wrapping::WordOrGlyph),
-                )
-                .max_width(500)
-                .padding(10)
-                .style(panel),
-                tooltip::Position::Top,
-            )
-            .into()
-        } else {
-            edit.into()
+        let auto = self.draft.auto_memory;
+        let ram = self.memory;
+        let stats = |name: &'static str, value: String, color| {
+            column![label(name), text(value).size(23).font(BOLD).color(color)]
+                .spacing(2)
+                .width(Fill)
         };
-        let check = button(
-            text(if install {
-                "Установить Java"
+        let gb = |value| {
+            if ram.total == 0 {
+                "—".into()
             } else {
-                "Проверить Java"
-            })
-            .font(MED)
-            .size(15),
-        )
-        .padding([12, 18])
-        .style(control)
-        .on_press_maybe((active.is_some() && self.job.is_none()).then_some(Message::InstallJava));
-        let help: Ui = if automatic {
-            let note = match active.map(|p| &p.java_source) {
-                _ if !same_path => "Сохраните настройки для автоматического поиска.".into(),
-                _ if self.loading => "Ищем совместимую Java…".into(),
-                Some(Source::System(version)) => format!(
-                    "Системная Java {version} x64 · {}",
-                    if verified {
-                        "Проверена"
-                    } else {
-                        "Найдена"
-                    }
-                ),
-                Some(Source::Managed { .. }) if present => {
-                    if verified {
-                        "Java MineRust проверена.".into()
-                    } else {
-                        "Java найдена в папке MineRust.".into()
-                    }
-                }
-                Some(Source::Managed { other, .. }) if !other.is_empty() => format!(
-                    "Найдена Java {}. Совместимую версию установит MineRust.",
-                    other
-                        .iter()
-                        .take(4)
-                        .map(u32::to_string)
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ),
-                Some(Source::Managed { .. }) => {
-                    "Подходящая Java не найдена. MineRust установит её при запуске.".into()
-                }
-                _ => "Для поиска Java загрузите данные версии игры.".into(),
-            };
+                format!("{:.1} ГБ", value as f64 / (1_u64 << 30) as f64).replace('.', ",")
+            }
+        };
+        let mut rows = column![
             row![
+                stats("Всего на ПК", gb(ram.total), FG), divider(38.),
+                stats("Доступно сейчас", gb(ram.available), FG), divider(38.),
+                stats("Лимит игры", format!("{} ГБ", ram.limit(&self.draft)), GOLD)
+            ].spacing(26).align_y(Center),
+            separator(),
+            row![
+                column![
+                    text("Подбирать память автоматически").size(16).font(MED),
+                    text(format!("Перед запуском MineRust проверит свободную память. Сейчас рекомендуем {} ГБ.", ram.recommended()))
+                        .size(13).color(MUTED)
+                ].width(Fill).spacing(3),
+                self.switch(OptionKey::AutoMemory, auto, true)
+            ].align_y(Center).spacing(10)
+        ].spacing(14);
+        if !auto {
+            rows = rows.push(
+                row![label("1 ГБ"), slider, label("16 ГБ"), buttons]
+                    .align_y(Center)
+                    .spacing(18),
+            );
+        }
+        let warning = ram.warning(&self.draft);
+        let note = warning.unwrap_or(
+            "Лимит задаёт максимум для Java. Игра будет занимать память по мере необходимости.",
+        );
+        rows = rows.push(
+            row![
+                dot(if warning.is_some() { GOLD } else { OK }),
                 text(note)
                     .size(14)
+                    .color(if warning.is_some() { GOLD } else { MUTED })
                     .width(Fill)
-                    .color(if present { OK } else { MUTED }),
-                button(
-                    row![
-                        accent(RELOAD, 15.),
-                        text("Повторить поиск").size(14).font(MED).color(GOLD)
-                    ]
-                    .spacing(7)
-                    .align_y(Center)
-                )
-                .style(ghost)
-                .padding(3)
-                .on_press_maybe(
-                    (self.job.is_none()
-                        && !self.loading
-                        && same_path
-                        && self.selected().is_some_and(|r| r.supported()))
-                    .then_some(Message::RescanJava)
-                )
             ]
             .align_y(Center)
-            .spacing(10)
-            .into()
+            .spacing(8),
+        );
+        container(rows).padding([18, 20]).style(panel).into()
+    }
+
+    fn settings_tab(&self, section: Section, glyph: &str, name: &'static str) -> Ui<'static> {
+        let active = section == self.section;
+        let symbol = if active {
+            accent(glyph, 18.)
         } else {
-            let note = if same_path {
-                "Используется выбранный java.exe."
-            } else {
-                "Сохраните путь перед проверкой Java."
-            };
-            row![
-                text(note).size(14).color(MUTED),
-                space::horizontal(),
-                button(
-                    text("Выбирать автоматически")
-                        .size(14)
-                        .font(MED)
-                        .color(GOLD)
-                )
-                .padding(3)
-                .style(ghost)
-                .on_press_maybe(
-                    self.job
-                        .is_none()
-                        .then_some(Message::EditJava(String::new()))
-                )
-            ]
-            .align_y(Center)
-            .into()
+            icon(glyph, 18.)
         };
-        column![title, row![edit, check].spacing(12).align_y(Center), help]
-            .spacing(12)
-            .into()
+        button(
+            row![symbol, text(name).size(15).font(MED)]
+                .align_y(Center)
+                .spacing(8),
+        )
+        .padding([8, 14])
+        .style(move |theme, status| {
+            let mut style = ghost(theme, status);
+            if active {
+                style.background = Some(color!(0x342b26).into());
+                style.text_color = GOLD;
+            }
+            style
+        })
+        .on_press_maybe((!active && self.can_browse()).then_some(Message::Section(section)))
+        .into()
     }
 
     pub(super) fn settings(&self) -> Ui<'_> {
@@ -246,9 +224,18 @@ impl App {
             self.update_controls()
         ]
         .align_y(Center);
-        let form = container(column![self.memory(), separator(), self.java_settings()].spacing(18))
-            .padding(20)
-            .style(panel);
+        let tabs = row![
+            self.settings_tab(Section::Memory, MEMORY, "Память"),
+            self.settings_tab(Section::Java, CUP, "Менеджер Java"),
+            self.settings_tab(Section::Window, SETTINGS, "Поведение окна"),
+        ]
+        .align_y(Center)
+        .spacing(6);
+        let form = match self.section {
+            Section::Memory => self.memory(),
+            Section::Java => self.java_settings(),
+            Section::Window => self.window_settings(),
+        };
         let account = button(
             row![
                 icon(MS, 16.),
@@ -275,7 +262,22 @@ impl App {
         ]
         .align_y(Center)
         .spacing(10);
-        screen(column![top, form, actions].spacing(16))
+        fn area(content: Ui<'_>) -> Ui<'_> {
+            container(container(content).width(Fill).max_width(802))
+                .center_x(Fill)
+                .padding(padding::horizontal(32))
+                .into()
+        }
+        column![
+            separator(),
+            space().height(12),
+            area(column![top, tabs].spacing(8).into()),
+            space().height(12),
+            scrollable(area(form)).height(Fill).id("settings-form"),
+            area(container(actions).padding(padding::vertical(10)).into()),
+        ]
+        .height(Fill)
+        .into()
     }
 
     pub(super) fn account(&self) -> Ui<'_> {

@@ -215,7 +215,11 @@ impl App {
         button(row![icon(symbol, 23.), details].spacing(13).align_y(Center))
             .style(ghost)
             .padding([10, 14])
-            .on_press_maybe(self.can_browse().then_some(Message::Go(Page::Settings)))
+            .on_press_maybe(self.can_browse().then_some(if symbol == CUP {
+                Message::Section(Section::Java)
+            } else {
+                Message::Go(Page::Settings)
+            }))
             .into()
     }
 
@@ -278,7 +282,11 @@ impl App {
             space::horizontal(),
             divider(36.),
             space::horizontal(),
-            self.resource(MEMORY, "Память", format!("{} ГБ", self.prefs.memory_gb)),
+            self.resource(
+                MEMORY,
+                "Память",
+                format!("{} ГБ", self.memory.limit(&self.prefs))
+            ),
             space::horizontal(),
             self.launch()
         ]

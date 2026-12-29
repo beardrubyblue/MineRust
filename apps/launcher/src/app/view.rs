@@ -1,12 +1,13 @@
 mod home;
 mod icons;
+mod java;
 mod journal;
 mod library;
 mod settings;
 mod transfer;
 mod updates;
 
-use super::{App, Job, Message, Page, Target, versions};
+use super::{App, Job, Message, OptionKey, Page, Section, Target, versions};
 use crate::download::{Stage, format_size};
 use iced::widget::{
     button, column, container, image, mouse_area, opaque, progress_bar, responsive, row,
@@ -307,13 +308,21 @@ impl App {
                 (GOLD, format!("Вход   {step} / 6    ·    {label}…"))
             }
             Some(Job::Starting) => (GOLD, format!("Запуск Minecraft {}…", self.prefs.version)),
-            Some(Job::Game) => (
-                OK,
-                format!(
-                    "Minecraft {} запущен  ·  Кнопка × свернёт лаунчер до выхода из игры",
-                    self.prefs.version
-                ),
-            ),
+            Some(Job::Probe) => (GOLD, "Проверяем выбранную Java…".to_owned()),
+            Some(Job::Game) => {
+                let action = if self.prefs.close_to_tray && cfg!(windows) {
+                    "скроет лаунчер в трей"
+                } else {
+                    "свернёт лаунчер"
+                };
+                (
+                    OK,
+                    format!(
+                        "Minecraft {} запущен  ·  Кнопка × {action}",
+                        self.prefs.version
+                    ),
+                )
+            }
             Some(Job::Removing) => (GOLD, "Удаляем файлы клиента…".into()),
             Some(job @ (Job::Inspect | Job::Download(_))) => {
                 let (fraction, message) = install_status(job, self.progress.snapshot());
@@ -347,6 +356,14 @@ impl App {
             _ if self.page == Page::Library => {
                 (OK, "Здесь показаны только установки MineRust".into())
             }
+            _ if self.page == Page::Settings && self.draft != self.prefs => {
+                (GOLD, "Есть несохранённые изменения".into())
+            }
+            _ if self.page == Page::Settings => (MUTED, match self.section {
+                Section::Java => "Выбирайте Java из доверенных источников. Поиск не запускает найденные программы.",
+                Section::Memory => "Лимит памяти можно изменить перед следующим запуском игры.",
+                Section::Window => "Настройки окна применяются после сохранения.",
+            }.into()),
             _ if self.plan.is_some() => {
                 let size = self.plan.as_ref().map_or(0, |p| p.size());
                 (
@@ -382,7 +399,12 @@ impl App {
             } else if self.page != Page::Settings
                 && self.launch_error.is_some_and(|e| e.check_settings())
             {
-                buttons = buttons.push(action("К настройкам", Message::Go(Page::Settings), false));
+                let open = if self.launch_error.is_some_and(|e| e.check_runtime()) {
+                    Message::Section(Section::Java)
+                } else {
+                    Message::Go(Page::Settings)
+                };
+                buttons = buttons.push(action("К настройкам", open, false));
             } else if self.plan.is_some()
                 && self.launch_error.is_some_and(|e| e.check_files())
                 && matches!(self.page, Page::Home | Page::Library)

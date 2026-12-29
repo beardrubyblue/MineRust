@@ -3,6 +3,8 @@
 mod app;
 mod auth;
 mod catalog;
+#[cfg(windows)]
+mod desktop;
 mod download;
 mod game;
 mod installations;
@@ -10,6 +12,7 @@ mod installations;
 mod instance;
 mod java;
 mod journal;
+mod memory;
 mod settings;
 mod storage;
 mod updates;
@@ -74,7 +77,7 @@ async fn preview(id: &str) -> Result<()> {
         .iter()
         .find(|r| r.id == id)
         .context("В каталоге нет подходящего выпуска")?;
-    let plan = catalog::prepare(&http, &root, release, &prefs.java_path).await?;
+    let plan = catalog::prepare(&http, &root, release, &prefs).await?;
     println!(
         "{} официальных выпусков · Minecraft {} · Java {} · {} файлов (Java — {}) · {}",
         releases.len(),
