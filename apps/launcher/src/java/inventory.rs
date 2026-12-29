@@ -131,9 +131,6 @@ fn drives() -> Vec<PathBuf> {
 }
 
 fn searchable(meta: &fs::Metadata) -> bool {
-    if linked(meta) {
-        return false;
-    }
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -142,7 +139,7 @@ fn searchable(meta: &fs::Metadata) -> bool {
             return false;
         }
     }
-    true
+    !linked(meta)
 }
 
 // Only the explicit disk scan may expand these roots. A shortcut to a known
