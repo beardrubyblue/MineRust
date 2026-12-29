@@ -43,7 +43,7 @@ On the **Игра** (Play) or **Версии** (Versions) tab, open **Верси
 
 ### Launcher settings
 
-The [v0.1.3 development build](docs/releases/v0.1.3.md) adds separate Java paths, background checks, resumable downloads, disk usage and diagnostics. The [v0.1.2 release](docs/releases/v0.1.2.md) includes automatic memory, Java discovery and window preferences.
+[MineRust v0.1.3](https://github.com/beardrubyblue/MineRust/releases/tag/v0.1.3) adds separate Java paths, background checks, resumable downloads, disk usage and diagnostics. See the [release notes](docs/releases/v0.1.3.md) for details.
 
 Preview [automatic memory](docs/memory.png), the [Java manager](docs/java-manager.png) and [window behavior](docs/behavior.png) with sample data.
 
