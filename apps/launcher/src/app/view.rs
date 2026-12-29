@@ -158,12 +158,31 @@ fn label(s: &str) -> iced::widget::Text<'_> {
     text(s).size(13).font(MED).color(MUTED)
 }
 
-fn action<'a>(s: &'a str, msg: Message, bright: bool) -> Ui<'a> {
-    button(text(s).size(14).font(MED))
-        .padding([9, 16])
+fn action_button<'a>(
+    caption: iced::widget::Text<'a>,
+    msg: Option<Message>,
+    bright: bool,
+) -> button::Button<'a, Message> {
+    button(caption.size(14).font(MED))
+        .padding([8, 14])
         .style(if bright { primary } else { control })
-        .on_press(msg)
+        .on_press_maybe(msg)
+}
+
+fn action<'a>(s: &'a str, msg: Message, bright: bool) -> Ui<'a> {
+    action_button(text(s), Some(msg), bright)
+        .padding([9, 16])
         .into()
+}
+
+fn progress_line(fraction: f32, color: Color, radius: f32) -> iced::widget::ProgressBar<'static> {
+    progress_bar(0.0..=1., fraction)
+        .length(Fill)
+        .style(move |_| progress_bar::Style {
+            background: LINE.into(),
+            bar: color.into(),
+            border: Border::default().rounded(radius),
+        })
 }
 
 fn hint<'a>(content: impl Into<Ui<'a>>, caption: &'a str) -> Ui<'a> {
@@ -190,20 +209,34 @@ fn dot(color: Color) -> Ui<'static> {
 }
 
 impl App {
-    fn tab(&self, page: Page, title: &'static str) -> Ui<'static> {
-        let active = self.page == page && !self.journal_open;
-        button(text(title).size(14).font(MED))
-            .padding([8, 14])
+    fn navigation(
+        &self,
+        content: impl Into<Ui<'static>>,
+        active: bool,
+        selected: Color,
+        destination: Message,
+    ) -> button::Button<'static, Message> {
+        button(content)
             .style(move |theme, status| {
                 let mut style = ghost(theme, status);
                 if active {
-                    style.background = Some(HOVER.into());
-                    style.text_color = FG;
+                    style.background = Some(selected.into());
+                    style.text_color = ACCENT;
                 }
                 style
             })
-            .on_press_maybe((self.can_browse() && !active).then_some(Message::Go(page)))
-            .into()
+            .on_press_maybe((self.can_browse() && !active).then_some(destination))
+    }
+
+    fn tab(&self, page: Page, title: &'static str) -> Ui<'static> {
+        self.navigation(
+            text(title).size(14).font(MED),
+            self.page == page && !self.journal_open,
+            HOVER,
+            Message::Go(page),
+        )
+        .padding([8, 14])
+        .into()
     }
     fn header(&self, compact: bool) -> Ui<'_> {
         let brand = row![icon(MARK, 26.), text("MineRust").font(BOLD).size(21)]
@@ -271,7 +304,43 @@ impl App {
         .into()
     }
 
+    fn startup_prompt(&self, prompt: super::launch::Prompt) -> Ui<'_> {
+        use super::launch::{Choice, Prompt};
+        let message = |choice| Message::StartupChoice(self.job_id, choice);
+        let label = match prompt {
+            Prompt::Slow => "Игра долго запускается. Окно ещё не появилось или не отвечает.",
+            Prompt::Confirm => "Завершить игру принудительно? Несохранённые данные могут пропасть.",
+            Prompt::StopFailed => {
+                "Не удалось завершить игру. MineRust продолжает следить за запуском."
+            }
+            Prompt::Stopping => "Останавливаем запуск игры…",
+        };
+        let mut line = row![dot(WARN), text(label).size(14).width(Fill)]
+            .spacing(10)
+            .align_y(Center);
+        if prompt != Prompt::Stopping {
+            let (button, choice) = if prompt == Prompt::Confirm {
+                ("Завершить", Choice::Stop)
+            } else {
+                ("Остановить…", Choice::Ask)
+            };
+            line = line
+                .push(action("Подождать", message(Choice::Wait), true))
+                .push(action(button, message(choice), false));
+        }
+        column![
+            progress_line(0., ACCENT, 0.).girth(1),
+            container(line).padding([8., EDGE]).center_y(54)
+        ]
+        .into()
+    }
+
     fn footer(&self) -> Ui<'_> {
+        if let Some(prompt) = self.startup.prompt
+            && self.job == Some(Job::Starting)
+        {
+            return self.startup_prompt(prompt);
+        }
         if let Some(Job::Download(target)) = self.job
             && let Some(info) = self.progress.transfer()
             && info.files > 0
@@ -288,6 +357,13 @@ impl App {
             }
             Some(Job::Starting) => (WARN, format!("Запуск Minecraft {}…", self.prefs.version)),
             Some(Job::Probe) => (WARN, "Проверяем выбранную Java…".to_owned()),
+            Some(Job::Game) if self.recovered_version.is_some() => (
+                OK,
+                format!(
+                    "Процесс Minecraft {} из прошлого сеанса ещё работает.",
+                    self.recovered_version.as_deref().unwrap_or_default()
+                ),
+            ),
             Some(Job::Game) => {
                 let action = if self.prefs.close_to_tray && cfg!(windows) {
                     "скроет лаунчер в трей"
@@ -344,14 +420,7 @@ impl App {
             }
             _ => return space().height(0).into(),
         };
-        let bar = progress_bar(0.0..=1., progress)
-            .length(Fill)
-            .girth(if progress > 0. { 3 } else { 1 })
-            .style(|_| progress_bar::Style {
-                background: LINE.into(),
-                bar: ACCENT.into(),
-                border: Border::default(),
-            });
+        let bar = progress_line(progress, ACCENT, 0.).girth(if progress > 0. { 3 } else { 1 });
         // The Versions tab already offers retry in its install bar when no plan is available.
         let retry_catalog = !self.loading
             && (self.plan.is_none() || self.catalog_warning.is_some())
@@ -360,8 +429,13 @@ impl App {
             action("Отменить", Message::Cancel, false)
         } else if self.error.is_some() && self.job.is_none() && !self.journal_open {
             let mut buttons = row![].spacing(8).align_y(Center);
-            if self.login.failed {
-                buttons = buttons.push(action("Войти заново", Message::Login, false));
+            if let Some(retry) = &self.login.retry {
+                let label = if retry.restore {
+                    "Повторить вход"
+                } else {
+                    "Войти заново"
+                };
+                buttons = buttons.push(action(label, Message::RetryLogin(self.job_id), false));
             } else if retry_catalog {
                 buttons = buttons.push(action("Повторить", Message::Reload, false));
             } else if self.page != Page::Settings

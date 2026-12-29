@@ -2,6 +2,13 @@ use super::*;
 use crate::download::Transfer;
 use iced::widget::column;
 
+pub(super) fn speed(info: Transfer) -> Option<(String, String)> {
+    Some((
+        format!("{}/с", format_size(info.speed?)),
+        time_left(info.eta()?),
+    ))
+}
+
 pub(super) fn time_left(seconds: u64) -> String {
     match seconds {
         0..60 => format!("{seconds} с"),
@@ -57,12 +64,10 @@ impl App {
                 false,
             ));
         } else if !info.paused && info.received < info.bytes {
-            let speed = if let (Some(rate), Some(eta)) = (info.speed, info.eta()) {
+            let speed = if let Some((rate, eta)) = speed(info) {
                 column![
-                    text(format!("{}/с", format_size(rate))).size(15).font(MED),
-                    text(format!("Осталось ≈ {}", time_left(eta)))
-                        .size(13)
-                        .color(MUTED)
+                    text(rate).size(15).font(MED),
+                    text(format!("Осталось ≈ {eta}")).size(13).color(MUTED)
                 ]
                 .spacing(3)
             } else {
@@ -90,13 +95,7 @@ impl App {
         if self.abort.is_some() && (self.page != Page::Home || self.journal_open) {
             controls = controls.push(action("Отменить", Message::Cancel, false));
         }
-        let bar = progress_bar(0.0..=1., fraction)
-            .girth(4)
-            .style(move |_| progress_bar::Style {
-                background: LINE.into(),
-                bar: if info.paused { MUTED } else { ACCENT }.into(),
-                border: Border::default(),
-            });
+        let bar = progress_line(fraction, if info.paused { MUTED } else { ACCENT }, 0.).girth(4);
         column![
             bar,
             container(controls)

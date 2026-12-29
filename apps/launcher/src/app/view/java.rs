@@ -3,11 +3,7 @@ use crate::java::{Origin, Runtime, Source};
 use iced::widget::column;
 
 fn small<'a>(name: impl Into<String>, message: Option<Message>) -> Ui<'a> {
-    button(text(name.into()).font(MED).size(14))
-        .style(control)
-        .padding([8, 14])
-        .on_press_maybe(message)
-        .into()
+    action_button(text(name.into()), message, false).into()
 }
 
 impl App {

@@ -1,9 +1,9 @@
 use super::{CURRENT, Update, folder, regular, staging};
+use crate::background_command;
 use anyhow::{Context, Result, ensure};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 
 // Keep the identity observed at GUI startup. A second launcher window must
@@ -39,7 +39,7 @@ impl Launcher {
         );
         let (dir, payload) = unpack(root, update)?;
         self.replace(&dir.path().join(PAYLOAD), &payload, probe, |exe| {
-            let mut child = command(exe).arg("--after-update").spawn()?;
+            let mut child = background_command(exe).arg("--after-update").spawn()?;
             // Catch immediate startup failures while the previous window
             // can still report an error and restore its own executable.
             std::thread::sleep(Duration::from_millis(800));
@@ -159,20 +159,6 @@ pub(super) fn unpack(root: &Path, update: &Update) -> Result<(tempfile::TempDir,
     Ok((dir, payload))
 }
 
-fn command(exe: &Path) -> Command {
-    let mut child = Command::new(exe);
-    child
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        child.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
-    child
-}
-
 // A successful probe proves Windows can load this build and its embedded
 // version agrees with the release tag. The real GUI starts only after the swap.
 pub(super) fn probe(exe: &Path, version: &semver::Version) -> Result<()> {
@@ -185,7 +171,10 @@ fn run_checked(
     version: &semver::Version,
     timeout: Duration,
 ) -> Result<()> {
-    let mut child = command(exe).arg(action).arg(version.to_string()).spawn()?;
+    let mut child = background_command(exe)
+        .arg(action)
+        .arg(version.to_string())
+        .spawn()?;
     let limit = Instant::now() + timeout;
     loop {
         if let Some(status) = child.try_wait()? {

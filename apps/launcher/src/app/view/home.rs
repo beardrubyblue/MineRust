@@ -259,12 +259,19 @@ impl App {
     }
 
     pub(super) fn home(&self) -> Ui<'_> {
-        let art = image(self.landscape.clone())
-            .content_fit(ContentFit::Cover)
-            .width(Fill)
-            .height(Fill);
+        // A hidden launcher does not need the renderer's decoded panorama.
+        let hidden =
+            matches!(self.job, Some(Job::Starting | Job::Game)) && self.minimized.is_some();
+        let art = (!hidden).then(|| {
+            image(self.landscape.clone())
+                .content_fit(ContentFit::Cover)
+                .width(Fill)
+                .height(Fill)
+                .into()
+        });
         // The tiny-skia renderer clips overlay layers to the banner's viewport.
-        let hero = stack![space().width(Fill).height(Fill), art]
+        let hero = stack![space().width(Fill).height(Fill)]
+            .extend(art)
             .extend(self.picker.is_none().then(|| self.title()))
             .extend(
                 self.picker

@@ -43,7 +43,7 @@ On the **Игра** (Play) or **Версии** (Versions) tab, open **Верси
 
 ### Launcher settings
 
-[MineRust v0.1.3](https://github.com/beardrubyblue/MineRust/releases/tag/v0.1.3) adds separate Java paths, background checks, resumable downloads, disk usage and diagnostics. See the [release notes](docs/releases/v0.1.3.md) for details.
+[MineRust v0.1.4](https://github.com/beardrubyblue/MineRust/releases/tag/v0.1.4) speeds up version switching, reduces memory use during play and helps recover from slow launches and unexpected shutdowns. See the [release notes](docs/releases/v0.1.4.md) for details.
 
 Preview [automatic memory](docs/memory.png), the [Java manager](docs/java-manager.png) and [window behavior](docs/behavior.png) with sample data.
 
@@ -96,9 +96,15 @@ The [download panel](docs/download.png) shows bytes received, verified files, sp
 
 Transient network failures trigger automatic retries. Select **Повторить сейчас** (Retry now) to skip the wait. After closing MineRust, choose **Продолжить** under **Версии** for an interrupted game installation. MineRust keeps verified files and requests the remaining bytes of each incomplete file where supported. It restarts an individual file if the server declines the range or the resumed data fails verification.
 
-If a complete file was left in staging, MineRust checks its size and checksum before reusing it. The download estimate accounts for that file, while the disk estimate allows space for a replacement. When an installation needs files, MineRust removes empty or expired partial downloads from its staging directory before measuring free space. Partial downloads expire after seven days. File checks leave the cache untouched.
+If a complete file was left in staging, MineRust checks its size and checksum before reusing it. The download estimate accounts for that file, while the disk estimate allows space for a replacement. When an installation needs files, MineRust removes empty or expired partial downloads from its staging directory before measuring free space. Partial downloads expire after seven days. File checks leave installed game files and partial downloads untouched.
 
-**Запуск…** (Starting) changes to **Игра запущена** (Game running) when Windows starts the game process. Reaching the main menu is a separate step inside Minecraft. Closing the launcher window during startup or play minimizes it and keeps the release locked. MineRust restores the window when the process exits if you used the close button.
+In v0.1.4, **Запуск…** (Starting) changes to **Игра запущена** (Game running) when Windows detects a visible, responsive window for the Java process. Minecraft may still be loading the main menu. Closing the launcher window during startup or play keeps the game running and the release locked.
+
+MineRust releases the installation plan while the game runs and rebuilds it from the verified manifests after exit. For lower memory use, enable **Настройки → Поведение окна → Сворачивать при запуске игры**. This optional setting also lets MineRust discard the decoded background image before minimizing. The Java memory limit stays the same.
+
+After 90 seconds without a responsive window, choose **Подождать** to wait another 90 seconds or **Остановить…** and **Завершить** to force the current launch to stop. Forced termination can lose unsaved changes. MineRust checks for the window again before stopping Java. It never stops a game on a timer.
+
+If MineRust closes unexpectedly, reopen it. The launcher checks the saved process ID and creation time. If the same game is still open, MineRust waits for it to exit and prevents a duplicate launch. If an installation was interrupted, open **Версии** and choose **Продолжить**. MineRust checks the files before resuming the download.
 
 Open **Журнал событий** (Event log) using the terminal icon beside the folder in the header, or **Журнал** after a failure. The [example report](docs/journal.png) shows a simulated memory allocation error. For Java or memory problems, use **К настройкам** to change the runtime or memory limit. For missing libraries, select **К версиям** and then **Проверить файлы**.
 
@@ -116,7 +122,9 @@ The **Войти в Microsoft** (Sign in with Microsoft) and **Играть** (P
 2. The launcher exchanges the Microsoft token for Xbox Live and XSTS tokens, then requests a Minecraft Services session.
 3. It checks the account's Java Edition entitlement and retrieves the profile before [installing and starting the game](apps/launcher/src/app.rs). If either check fails, the launch stops. There is no offline login mode.
 
-The [sign-in panel](docs/sign-in.png) tracks six steps from Microsoft to the Minecraft profile. If a step fails, the launcher identifies it and offers **Войти заново** (Sign in again). An HTTP 403 at Minecraft Services does not reveal the outcome of an application review.
+The [sign-in panel](docs/sign-in.png) tracks six steps from Microsoft to the Minecraft profile. If a step fails, the launcher identifies it and offers a retry. An HTTP 403 at Minecraft Services does not reveal the outcome of an application review.
+
+In v0.1.4, **Повторить вход** (Retry sign-in) retries a saved session after a network interruption. **Войти заново** (Sign in again) opens the browser when a new login is needed. Retrying from the error bar can resume the original install or play request. The launcher checks the files again and stops if the player profile changes. Signing in from the header starts a separate login.
 
 Windows Credential Manager stores the refresh token. After a long install, MineRust [checks the session again](apps/launcher/src/app/launch.rs) before starting Java. With two minutes or less left, it attempts one refresh while keeping the verified installation locked. Automatic launch stops if the player profile changes or the new session is too short. Signing out removes the saved MineRust session. The [game process](apps/launcher/src/game.rs) receives a short-lived access token, so keep full Java command lines and sign-in callback URLs out of bug reports.
 
@@ -135,6 +143,8 @@ Use only the public client ID. This desktop flow requires no client secret. Play
 
 The [catalog](apps/launcher/src/catalog.rs) lists official releases from 1.19 onward. The MVP excludes snapshots, modpacks, and mod loaders. MineRust retries transient manifest failures up to twice. If a refresh fails, the current list stays available. After a restart without a connection, you can still select a release from the last saved list. Use **Повторить** (Retry) once the connection returns. The saved list contains only release numbers and dates. Installing, verifying, and playing require metadata from Mojang.
 
+MineRust v0.1.4 [caches manifests](apps/launcher/src/download/manifest.rs) by checksum. It refreshes the game catalog at startup and fetches the Java index once per catalog refresh when a managed runtime is needed. A version switch cancels pending metadata requests. MineRust verifies cached JSON against the official parent manifest before reuse. An installation can reuse the verified asset index without fetching it twice.
+
 The [downloader](apps/launcher/src/download.rs) checks each file's source, size, and manifest hash. It checks free space before downloading missing or damaged files. After a connection failure, it retries the affected file up to twice. Discarded bytes do not count toward progress.
 
 If preferences are damaged, the launcher opens with the last valid backup or the defaults and skips automatic sign-in. Review **Настройки** and select **Сохранить** to confirm. Before replacing a damaged file, MineRust saves a separate copy of the original bytes. Files it cannot read safely are left in place.
@@ -144,11 +154,13 @@ MineRust keeps its data under `%LOCALAPPDATA%\MineRust` and leaves existing laun
 | Path | Contents |
 | --- | --- |
 | `settings.toml` | Selected release, memory, Java path, and optional client ID override |
+| `session.json` | Temporary launcher state for crash recovery. During play it records the game version, process ID and creation time. |
 | `settings.backup.toml` | Previous valid preferences, initialized on first save |
 | `settings.invalid-*.toml` | Damaged preferences preserved on recovery |
 | `runtime` | Java runtimes managed by MineRust |
 | `cache` | Shared assets, libraries, and logging configuration |
 | `cache\releases.json` | Last saved list of release IDs and dates |
+| `cache\manifests\<sha1>.json` | Verified game version, asset index and runtime metadata in v0.1.4 |
 | `updates\launcher-x64.pending` | Verified launcher download, checked again against GitHub metadata on the next launch |
 | `logs\launcher.log` | Local launcher events, with one rotated `launcher.previous.log` |
 | `versions\<id>\client.jar` | Official Java Edition client for that release |

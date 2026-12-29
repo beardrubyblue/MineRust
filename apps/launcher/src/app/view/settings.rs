@@ -205,21 +205,15 @@ impl App {
         } else {
             icon(glyph, 16.)
         };
-        button(
+        self.navigation(
             row![symbol, text(name).size(14).font(MED)]
                 .align_y(Center)
                 .spacing(8),
+            active,
+            color!(0x353539),
+            Message::Section(section),
         )
         .padding([7, 13])
-        .style(move |theme, status| {
-            let mut style = ghost(theme, status);
-            if active {
-                style.background = Some(color!(0x353539).into());
-                style.text_color = ACCENT;
-            }
-            style
-        })
-        .on_press_maybe((!active && self.can_browse()).then_some(Message::Section(section)))
         .into()
     }
 

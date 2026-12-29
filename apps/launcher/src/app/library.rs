@@ -62,8 +62,21 @@ impl App {
             Action::Scanned(generation, result) => {
                 if generation == self.library.generation {
                     self.library.scanning = false;
+                    let recovering = std::mem::take(&mut self.recovery_pending);
                     match result {
                         Ok(entries) => {
+                            if recovering
+                                && self.page == Page::Home
+                                && self.picker.is_none()
+                                && entries
+                                    .iter()
+                                    .any(|e| e.state == installations::State::Interrupted)
+                            {
+                                self.page = Page::Library;
+                                let note = "Установка прервалась. Нажмите «Продолжить», чтобы проверить файлы и докачать недостающие.";
+                                self.journal.info(note);
+                                self.notice = Some(note.into());
+                            }
                             // Switching tabs must not hide a failed integrity check.
                             let previous = &self.library.entries;
                             self.library.checks.retain(|id, _| {

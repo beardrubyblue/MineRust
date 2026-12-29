@@ -1,4 +1,6 @@
 //! Verified Mojang downloads. No path or host supplied by a manifest is trusted implicitly.
+mod manifest;
+pub use manifest::json;
 mod partial;
 mod problem;
 mod progress;
@@ -10,7 +12,6 @@ use anyhow::{Context, Result, bail, ensure};
 use futures_util::{StreamExt, TryStreamExt, stream};
 use reqwest::{Client, RequestBuilder, Url};
 use serde::Deserialize;
-use serde::de::DeserializeOwned;
 use sha1::{Digest, Sha1};
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
@@ -101,64 +102,6 @@ fn verify_digest(digest: Sha1, hash: &str) -> Result<()> {
     Ok(())
 }
 
-pub async fn json<T: DeserializeOwned>(http: &Client, url: &str, hash: Option<&str>) -> Result<T> {
-    let url = trusted(url)?;
-    manifest(|| http.get(url.clone()), hash).await
-}
-
-// Bound the whole retry sequence. Never include a request URL or a response
-// body in the user-facing error. Bad sources, JSON and digests are terminal.
-async fn manifest<T: DeserializeOwned>(
-    request: impl Fn() -> RequestBuilder,
-    hash: Option<&str>,
-) -> Result<T> {
-    let bytes = tokio::time::timeout(Duration::from_secs(30), async {
-        for delay in [300, 900] {
-            match manifest_bytes(request()).await {
-                Err(e) if retryable(&e) => tokio::time::sleep(Duration::from_millis(delay)).await,
-                result => return result,
-            }
-        }
-        manifest_bytes(request()).await
-    })
-    .await
-    .context("Mojang не ответил за 30 секунд. Повторите попытку")?
-    .map_err(|error| {
-        if let Some(http) = error.downcast_ref::<reqwest::Error>() {
-            return match http.status() {
-                Some(status) => anyhow::anyhow!("Сервис Mojang вернул HTTP {}", status.as_u16()),
-                None => anyhow::anyhow!("Связь с Mojang прервалась. Проверьте подключение"),
-            };
-        }
-        error
-    })?;
-    if let Some(hash) = hash {
-        verify_digest(Sha1::new().chain_update(&bytes), hash)?;
-    }
-    serde_json::from_slice(&bytes).map_err(|_| anyhow::anyhow!("Не удалось прочитать ответ Mojang"))
-}
-
-async fn manifest_bytes(request: RequestBuilder) -> Result<Vec<u8>> {
-    let mut res = request
-        .timeout(Duration::from_secs(10))
-        .send()
-        .await?
-        .error_for_status()?;
-    ensure!(
-        res.status().is_success(),
-        "Неожиданный ответ сервиса Mojang"
-    );
-    let mut data = Vec::new();
-    while let Some(bytes) = res.chunk().await? {
-        ensure!(
-            data.len() + bytes.len() <= 16 * 1024 * 1024,
-            "Слишком большой манифест"
-        );
-        data.extend_from_slice(&bytes);
-    }
-    Ok(data)
-}
-
 #[derive(Clone, Copy, Debug)]
 pub struct Estimate {
     pub cached: usize,
@@ -196,7 +139,12 @@ impl Estimate {
 struct Pending<'a> {
     file: &'a File,
     index: usize,
-    url: Url,
+    source: Payload,
+}
+
+enum Payload {
+    Remote(Url),
+    Manifest(Vec<u8>),
 }
 
 struct Queue<'a> {
@@ -286,11 +234,15 @@ async fn scan_files<'a>(
     )?;
     // Reserve room for a full replacement if the server doesn't honor Range.
     let mut saved = 0;
-    if let Some(base) = base
-        && !parts.is_empty()
-    {
+    if let Some(base) = base {
         for item in &pending {
-            saved += partial::saved(base, &parts, item.file).await?;
+            saved += match &item.source {
+                Payload::Manifest(bytes) => bytes.len() as u64,
+                Payload::Remote(_) if !parts.is_empty() => {
+                    partial::saved(base, &parts, item.file).await?
+                }
+                _ => 0,
+            };
         }
     }
     estimate.bytes -= saved;
@@ -353,10 +305,20 @@ impl File {
         {
             return Ok(None);
         }
+        // The game needs a copy of the exact asset index used to prepare the
+        // plan. Keep the verified bytes until the authorized installation.
+        let source = if relative.parent() == Some(Path::new("cache/assets/indexes"))
+            && let Some(data) = manifest::cached(root, &self.source.sha1).await
+            && data.len() as u64 == self.source.size
+        {
+            Payload::Manifest(data)
+        } else {
+            Payload::Remote(url)
+        };
         Ok(Some(Pending {
             file: self,
             index,
-            url,
+            source,
         }))
     }
 
@@ -390,7 +352,7 @@ impl File {
         Ok(verify_digest(hash, &self.source.sha1).is_ok())
     }
 
-    async fn fetch(&self, request: RequestBuilder, base: &Path, progress: &Progress) -> Result<()> {
+    async fn prepare_destination(&self, base: &Path) -> Result<()> {
         let dir = self.path.parent().context("Путь к файлу пуст")?;
         fs::create_dir_all(dir).await?;
         ensure!(
@@ -403,7 +365,29 @@ impl File {
         {
             bail!("Ожидался обычный файл")
         }
+        Ok(())
+    }
+
+    async fn fetch(&self, request: RequestBuilder, base: &Path, progress: &Progress) -> Result<()> {
+        self.prepare_destination(base).await?;
         partial::fetch(self, request, base, progress).await
+    }
+
+    async fn copy_index(&self, bytes: Vec<u8>, base: &Path, progress: &Progress) -> Result<()> {
+        self.prepare_destination(base).await?;
+        let path = self.path.clone();
+        tokio::task::spawn_blocking(move || {
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .context("Неверное имя индекса")?;
+            crate::storage::replace(path.parent().context("Нет папки индекса")?, name, &bytes)
+        })
+        .await??;
+        let mut attempt = progress.attempt();
+        attempt.reused(self.source.size);
+        attempt.finish();
+        Ok(())
     }
 }
 
@@ -448,10 +432,22 @@ async fn transfer_files(
 ) -> Result<()> {
     stream::iter(pending.into_iter().map(Ok::<_, anyhow::Error>))
         .try_for_each_concurrent(PARALLEL, |entry| async move {
+            let url = match entry.source {
+                Payload::Remote(url) => url,
+                Payload::Manifest(bytes) => {
+                    progress.wait_until_running().await;
+                    return entry
+                        .file
+                        .copy_index(bytes, base, progress)
+                        .await
+                        .map_err(install_error)
+                        .with_context(|| entry.file.label());
+                }
+            };
             let mut attempt = 0;
             loop {
                 progress.wait_until_running().await;
-                let query = request(entry.url.clone());
+                let query = request(url.clone());
                 let Err(err) = entry.file.fetch(query, base, progress).await else {
                     return Ok(());
                 };

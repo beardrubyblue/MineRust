@@ -399,12 +399,13 @@ impl Step {
     fn failure(self, status: StatusCode, body: &Value) -> anyhow::Error {
         let message = match (self, status) {
             (_, StatusCode::TOO_MANY_REQUESTS) => "Слишком много попыток входа. Повторите позже",
-            (_, status) if status.is_server_error() => {
-                return anyhow::anyhow!(
+            (_, status) if status.is_server_error() || status == StatusCode::REQUEST_TIMEOUT => {
+                return Temporary(format!(
                     "{} временно недоступен (HTTP {})",
                     self.label(),
                     status.as_u16()
-                );
+                ))
+                .into();
             }
             (Self::Microsoft | Self::Refresh, _) => microsoft_error(
                 body["error"].as_str().unwrap_or_default(),
@@ -429,20 +430,49 @@ impl Step {
     }
 }
 
+// Classify a failure before dropping transport details. The UI can offer
+// session recovery without matching a translated message or holding tokens.
+#[derive(Debug)]
+pub(crate) struct Temporary(pub String);
+
+impl fmt::Display for Temporary {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Temporary {}
+
 async fn service(request: RequestBuilder, step: Step) -> Result<Value> {
+    // Never replay an authorization code or a potentially rotated refresh
+    // token. Only repeat a request after Microsoft has issued the session.
+    let retry = match step {
+        Step::Browser | Step::Microsoft | Step::Refresh => None,
+        _ => request.try_clone(),
+    };
+    match (send(request, step).await, retry) {
+        (Err(e), Some(request)) if e.is::<Temporary>() => {
+            tokio::time::sleep(Duration::from_millis(650)).await;
+            send(request, step).await
+        }
+        (result, _) => result,
+    }
+}
+
+async fn send(request: RequestBuilder, step: Step) -> Result<Value> {
     let response = request
         .timeout(Duration::from_secs(30))
         .send()
         .await
         .map_err(|error| {
-            if error.is_timeout() {
-                anyhow::anyhow!("{} не ответил вовремя. Повторите вход", step.label())
+            Temporary(if error.is_timeout() {
+                format!("{} не ответил вовремя. Повторите вход", step.label())
             } else {
-                anyhow::anyhow!(
+                format!(
                     "Нет связи с сервисом «{}». Проверьте подключение к интернету",
                     step.label()
                 )
-            }
+            })
         })?;
     let status = response.status();
     let body = response.json::<Value>().await;

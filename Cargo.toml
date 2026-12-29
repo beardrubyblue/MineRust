@@ -7,6 +7,11 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+# Keep the normal speed optimizations while allowing LLVM to share code
+# across the launcher's modules. Leave the server and dependencies unchanged.
+[profile.release.package.minerust-launcher]
+codegen-units = 1
+
 [workspace.dependencies]
 minerust-protocol = { path = "crates/protocol" }
 serde = { version = "1", features = ["derive"] }

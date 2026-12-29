@@ -83,7 +83,19 @@ fn window_actions_follow_process_events_and_restore_after_failure() {
     app.job_id = 5;
     assert_eq!(app.update(Message::Spawned(4)).units(), 0);
     assert!(app.minimized.is_none());
-    assert!(app.update(Message::Spawned(5)).units() > 0);
+    assert_eq!(app.update(Message::Spawned(5)).units(), 0);
+    assert_eq!(app.job, Some(Job::Starting));
+    assert!(app.minimized.is_none());
+    assert_eq!(
+        app.update(Message::LaunchProgress(4, game::Event::Ready))
+            .units(),
+        0
+    );
+    let _ = app.update(Message::LaunchProgress(5, game::Event::Ready));
+    assert!(app.pending_hide.is_some());
+    assert_eq!(app.update(Message::HideAfterFrame(4)).units(), 0);
+    assert!(app.update(Message::HideAfterFrame(5)).units() > 0);
+    assert_eq!(app.update(Message::HideAfterFrame(5)).units(), 0);
     assert_eq!(app.minimized, Some(window));
     assert_eq!(app.update(Message::Exited(5, Ok(()))).units(), 0);
     assert!(app.minimized.is_none());
@@ -346,7 +358,7 @@ fn cancelled_login_or_invalid_session_never_leaks_a_lock_or_starts_the_game() {
     other.uuid = "different-user".into();
     for reply in [
         Ok(None),
-        Err("Ошибка обновления".into()),
+        Err(anyhow::anyhow!("Ошибка обновления").into()),
         Ok(Some(Arc::new(other))),
         Ok(Some(Arc::new(Account::expiring_fixture()))),
     ] {
@@ -391,15 +403,119 @@ fn service_failure_reports_its_stage_and_allows_explicit_retry() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = finishing_download(dir.path());
     let _ = app.update(Message::LoginStep(app.job_id, auth::Step::Minecraft));
-    let _ = app.update(Message::SignedIn(app.job_id, Err("HTTP 403".into())));
+    let _ = app.update(Message::SignedIn(
+        app.job_id,
+        Err(anyhow::anyhow!("HTTP 403").into()),
+    ));
     assert!(app.error.as_deref().unwrap().contains("шаг 4 из 6"));
     assert!(app.journal.report().contains("Minecraft Services"));
     assert!(!app.journal.report().contains("test-access-marker"));
     assert!(matches!(
         click_label(&app, Size::new(840., 540.), "Войти заново").as_slice(),
-        [Message::Login]
+        [Message::RetryLogin(id)] if *id == app.job_id
     ));
     assert!(app.account.is_none());
+}
+
+fn failed_restore(app: &mut App) -> Message {
+    let failure = anyhow::Error::new(auth::Temporary("Нет связи".into()));
+    let _ = app.update(Message::SignedIn(app.job_id, Err(failure.into())));
+    let [retry] = click_label(app, Size::new(840., 540.), "Повторить вход")
+        .try_into()
+        .unwrap();
+    retry
+}
+
+#[test]
+fn retry_recovers_install_or_play_only_once_for_the_same_profile() {
+    for (message, target) in [
+        (Message::Play, Target::Play),
+        (Message::InstallVersion, Target::Install),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = sample(dir.path());
+        app.prefs.client_id = "00000000-0000-4000-8000-000000000001".into();
+        app.account = Some(Arc::new(Account::expiring_fixture()));
+        let _ = app.update(message);
+        let retry = failed_restore(&mut app);
+        let _ = app.update(retry.clone());
+        assert_eq!(app.job, Some(Job::Restore));
+        let id = app.job_id;
+        let _ = app.update(retry);
+        assert_eq!(app.job_id, id);
+        let _ = app.update(Message::SignedIn(
+            id,
+            Ok(Some(Arc::new(Account::fixture()))),
+        ));
+        assert_eq!(app.job, Some(Job::Download(target)));
+        assert!(app.login.retry.is_none());
+    }
+}
+
+#[test]
+fn play_after_an_interrupted_startup_first_retries_the_saved_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = sample(dir.path());
+    app.prefs.client_id = "00000000-0000-4000-8000-000000000001".into();
+    app.account = None;
+    let _ = app.sign_in(false, None);
+    let _ = failed_restore(&mut app);
+    let _ = app.update(Message::Play);
+    assert_eq!(app.job, Some(Job::Restore));
+    let _ = app.update(Message::SignedIn(
+        app.job_id,
+        Ok(Some(Arc::new(Account::fixture()))),
+    ));
+    assert_eq!(app.job, Some(Job::Download(Target::Play)));
+}
+
+#[test]
+fn failed_refresh_releases_files_and_changed_profile_stops_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = finishing_download(dir.path());
+    let retry = failed_restore(&mut app);
+    assert!(Lease::install(dir.path(), ID).is_ok());
+    let _ = app.update(retry);
+    let _ = app.update(Message::SignedIn(app.job_id, Ok(None)));
+    assert_eq!(app.job, Some(Job::Login));
+    let mut other = Account::fixture();
+    other.uuid = "another-player".into();
+    let _ = app.update(Message::SignedIn(app.job_id, Ok(Some(Arc::new(other)))));
+    assert!(app.job.is_none() && app.error.as_deref().unwrap().contains("Профиль"));
+    assert!(app.login.retry.is_none());
+}
+
+#[test]
+fn retry_never_launches_after_cancellation_plan_change_or_unrelated_login() {
+    for case in ["cancel", "plan", "header", "navigate"] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = finishing_download(dir.path());
+        let retry = failed_restore(&mut app);
+        if case == "plan" {
+            app.plan_id += 1;
+        }
+        if case == "navigate" {
+            let _ = app.update(Message::Go(Page::Library));
+            let _ = app.update(retry);
+            assert!(app.job.is_none());
+            continue;
+        }
+        let _ = app.update(if case == "header" {
+            Message::Login
+        } else {
+            retry
+        });
+        let id = app.job_id;
+        if case == "cancel" {
+            let _ = app.update(Message::Cancel);
+        }
+        let _ = app.update(Message::SignedIn(
+            id,
+            Ok(Some(Arc::new(Account::fixture()))),
+        ));
+        assert!(app.job.is_none() && app.login.after.is_none());
+        assert_eq!(app.account.is_none(), case == "cancel");
+    }
 }
 
 pub(super) async fn drive(app: &mut App, job: Task<Message>) {
@@ -586,12 +702,12 @@ async fn running_child_blocks_duplicate_play_and_removal_and_window_close_minimi
         panic!("Missing spawn event")
     };
     let _ = app.update(first);
-    assert_eq!(app.job, Some(Job::Game));
+    assert_eq!(app.job, Some(Job::Starting));
     assert!(installations::uninstall(temp.path(), &entry).is_err());
     assert_eq!(app.update(Message::Play).units(), 0);
     assert_eq!(app.update(Message::InstallVersion).units(), 0);
     let _ = app.update(Message::Cancel);
-    assert_eq!(app.job, Some(Job::Game));
+    assert_eq!(app.job, Some(Job::Starting));
     let id = window::Id::unique();
     let _ = app.update(Message::CloseRequested(id));
     assert_eq!(app.minimized, Some(id));
@@ -620,7 +736,9 @@ async fn install_and_verify_java() {
     let releases = catalog::releases(&http).await.unwrap();
     let release = releases.iter().find(|r| r.id == "1.21.1").unwrap();
     // Always use the isolated runtime, even on a developer PC with a system JDK.
-    let plan = catalog::prepare_with_java(&http, root.path(), release, &Settings::default(), false)
+    let catalog = catalog::Catalog::new(&http, root.path());
+    let plan = catalog
+        .prepare_with_java(release, &Settings::default(), false)
         .await
         .unwrap();
     let runtime = &plan.files[..plan.runtime_count];
@@ -639,9 +757,7 @@ async fn install_and_verify_java() {
         java_major: Some(21),
         ..Default::default()
     };
-    let again = catalog::prepare(&http, root.path(), release, &selected)
-        .await
-        .unwrap();
+    let again = catalog.prepare(release, &selected).await.unwrap();
     assert_eq!(again.runtime_count, runtime.len());
     assert!(matches!(
         again.java_source,
@@ -730,4 +846,88 @@ async fn install_and_verify_java() {
     assert!(!report.contains("test-access-marker") && !report.contains("MissingTestClass"));
     assert!(!report.contains(&*root.path().to_string_lossy()));
     assert!(Lease::install(root.path(), ID).is_ok());
+}
+
+#[test]
+fn ready_releases_plan_and_exit_rebuilds_only_for_the_active_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = sample(dir.path());
+    app.releases = example_releases();
+    let plan = Arc::downgrade(app.plan.as_ref().unwrap());
+    app.job = Some(Job::Starting);
+    app.job_id = 9;
+    let _ = app.update(Message::LaunchProgress(9, game::Event::Ready));
+    assert!(plan.upgrade().is_none());
+    assert_eq!(app.job, Some(Job::Game));
+    assert!(!app.loading);
+    assert_eq!(app.update(Message::Exited(8, Ok(()))).units(), 0);
+    assert!(app.update(Message::Exited(9, Ok(()))).units() > 0);
+    assert!(app.loading);
+    assert!(app.job.is_none());
+    let _ = app.update(Message::Prepared(
+        app.plan_id,
+        Ok(Arc::new(sample_plan(dir.path(), ID))),
+    ));
+    assert_eq!(app.plan.as_ref().unwrap().version.id, ID);
+    assert!(app.error.is_none());
+}
+
+#[test]
+fn slow_start_reveals_controls_and_late_clicks_cannot_stop_a_running_game() {
+    use crate::app::launch::{Choice, Prompt};
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = sample(temp.path());
+    let lease = Arc::new(Lease::install(temp.path(), ID).unwrap());
+    let _task = app.start(lease, async { Err(Failure::Spawn) });
+    let id = app.job_id;
+    app.minimized = Some(window::Id::unique());
+    assert!(
+        app.update(Message::LaunchProgress(id, game::Event::Slow))
+            .units()
+            > 0
+    );
+    assert!(app.minimized.is_none());
+    let choose = |app: &mut App, label: &str| {
+        let [message] = click_label(app, Size::new(840., 540.), label)
+            .try_into()
+            .unwrap();
+        let _ = app.update(message);
+    };
+    let _ = app.update(Message::StartupChoice(id, Choice::Stop));
+    assert_eq!(app.startup.prompt, Some(Prompt::Slow));
+    choose(&mut app, "Остановить…");
+    assert_eq!(app.startup.prompt, Some(Prompt::Confirm));
+    let _ = app.update(Message::StartupChoice(id - 1, Choice::Stop));
+    assert_eq!(app.startup.prompt, Some(Prompt::Confirm));
+    choose(&mut app, "Подождать");
+    assert!(app.startup.prompt.is_none());
+    let _ = app.update(Message::LaunchProgress(id, game::Event::Slow));
+    choose(&mut app, "Остановить…");
+    let _ = app.update(Message::LaunchProgress(id, game::Event::Ready));
+    let _ = app.update(Message::StartupChoice(id, Choice::Stop));
+    assert!(app.startup.prompt.is_none());
+    assert_eq!(app.job, Some(Job::Game));
+    let _ = app.update(Message::Exited(id, Ok(())));
+}
+
+#[test]
+fn confirmed_stop_keeps_the_launcher_busy_until_observed_exit() {
+    use crate::app::launch::{Choice, Prompt};
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = sample(dir.path());
+    let lease = Arc::new(Lease::install(dir.path(), ID).unwrap());
+    let _task = app.start(lease, async { Err(Failure::Spawn) });
+    let id = app.job_id;
+    let _ = app.update(Message::LaunchProgress(id, game::Event::Slow));
+    let _ = app.update(Message::StartupChoice(id, Choice::Ask));
+    let [message] = click_label(&app, Size::new(840., 540.), "Завершить")
+        .try_into()
+        .unwrap();
+    let _ = app.update(message);
+    assert_eq!(app.startup.prompt, Some(Prompt::Stopping));
+    assert_eq!(app.update(Message::Play).units(), 0);
+    assert_eq!(app.job, Some(Job::Starting));
+    let _ = app.update(Message::Exited(id, Err(Failure::Stopped)));
+    assert!(app.job.is_none() && app.startup.prompt.is_none() && app.error.is_none());
+    assert_eq!(app.notice, Some(Failure::Stopped.to_string()));
 }

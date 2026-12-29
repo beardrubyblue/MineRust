@@ -1,4 +1,4 @@
-use crate::storage::{folder, regular, replace};
+use crate::storage::{folder, read_limited, replace};
 use anyhow::{Context, Result, ensure};
 use directories::BaseDirs;
 use serde::{Deserialize, Serialize};
@@ -10,15 +10,7 @@ const FILE: &str = "settings.toml";
 const BACKUP: &str = "settings.backup.toml";
 
 fn read(root: &Path, name: &str) -> Result<Option<Vec<u8>>> {
-    let path = root.join(name);
-    if !folder(root, false)? {
-        return Ok(None);
-    }
-    let Some(meta) = regular(&path)? else {
-        return Ok(None);
-    };
-    ensure!(meta.len() <= 64 * 1024, "Файл настроек слишком большой");
-    Ok(Some(std::fs::read(path)?))
+    read_limited(root, name, 64 * 1024)
 }
 
 // This is an application identifier, never a secret or a user credential.

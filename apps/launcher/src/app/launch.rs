@@ -6,14 +6,173 @@ use crate::{
     installations::Lease,
 };
 use anyhow::{Context, Result};
-use iced::{Task, futures::SinkExt};
+use iced::{Task, futures::SinkExt, window};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::process::Child;
 
 type Installed = Result<Option<Arc<Lease>>, Arc<anyhow::Error>>;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Prompt {
+    Slow,
+    Confirm,
+    Stopping,
+    StopFailed,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Choice {
+    Wait,
+    Ask,
+    Stop,
+}
+
+#[derive(Default)]
+pub(super) struct Startup {
+    control: Option<tokio::sync::mpsc::Sender<game::Decision>>,
+    pub prompt: Option<Prompt>,
+}
+
+impl Startup {
+    pub fn choose(&mut self, choice: Choice) {
+        use game::Decision;
+        let (decision, next) = match (self.prompt, choice) {
+            (Some(Prompt::Slow | Prompt::StopFailed), Choice::Ask) => {
+                self.prompt = Some(Prompt::Confirm);
+                return;
+            }
+            (Some(Prompt::Confirm), Choice::Stop) => (Decision::Stop, Some(Prompt::Stopping)),
+            (Some(Prompt::Slow | Prompt::Confirm | Prompt::StopFailed), Choice::Wait) => {
+                (Decision::Wait, None)
+            }
+            _ => return,
+        };
+        if let Some(tx) = &self.control
+            && tx.try_send(decision).is_ok()
+        {
+            self.prompt = next;
+        }
+    }
+}
+
+pub(super) enum Hide {
+    Minimize,
+    #[cfg(windows)]
+    Tray,
+}
+
+impl Hide {
+    pub fn run(self, id: window::Id) -> Task<Message> {
+        match self {
+            Self::Minimize => window::minimize(id, true),
+            #[cfg(windows)]
+            Self::Tray => crate::desktop::to_tray(id).then(move |hidden| {
+                if hidden {
+                    Task::none()
+                } else {
+                    Task::done(Message::TrayFailed(id))
+                }
+            }),
+        }
+    }
+}
+
+fn restore(id: window::Id) -> Task<Message> {
+    #[cfg(windows)]
+    return crate::desktop::restore(id);
+    #[cfg(not(windows))]
+    window::minimize(id, false)
+}
+
 impl App {
+    pub(super) fn hide_window(&mut self, id: window::Id, hide: Hide) -> Task<Message> {
+        self.minimized = Some(id);
+        if matches!(self.job, Some(Job::Starting | Job::Game)) {
+            // Windows stops painting minimized windows. Let tiny-skia evict
+            // the panorama in one last frame before hiding the surface.
+            self.pending_hide = Some(hide);
+            Task::none()
+        } else {
+            hide.run(id)
+        }
+    }
+
+    pub(super) fn launch_progress(&mut self, event: game::Event) -> Task<Message> {
+        match event {
+            game::Event::Ready => {
+                self.job = Some(Job::Game);
+                self.startup = Startup::default();
+                self.journal.success("Окно игры открыто и отвечает");
+                // The verified catalog is sufficient to rebuild the download list on exit.
+                if self.selected().is_some_and(|r| r.supported()) {
+                    self.plan = None;
+                    self.fallback = None;
+                }
+                self.progress = Progress::default();
+                self.runtimes.stop();
+                if self.prefs.minimize_on_launch
+                    && self.minimized.is_none()
+                    && let Some(id) = self.window
+                {
+                    return self.hide_window(id, Hide::Minimize);
+                }
+            }
+            game::Event::Slow | game::Event::StopFailed => {
+                self.startup.prompt = Some(if event == game::Event::Slow {
+                    self.journal.info("Запуск затянулся. Ожидаем окно игры");
+                    Prompt::Slow
+                } else {
+                    self.journal
+                        .error("Не удалось остановить запуск. Наблюдение продолжается");
+                    Prompt::StopFailed
+                });
+                self.pending_hide = None;
+                if let Some(id) = self.minimized.take() {
+                    return restore(id);
+                }
+            }
+        }
+        Task::none()
+    }
+
+    pub(super) fn game_exited(&mut self, result: Result<(), game::Failure>) -> Task<Message> {
+        self.job = None;
+        self.pending_hide = None;
+        self.startup = Startup::default();
+        #[cfg(windows)]
+        crate::desktop::playing(false);
+        let show = self.prefs.restore_on_exit || result.is_err();
+        let recovered = self.recovered_version.take().is_some();
+        if self.track_session {
+            self.mark_open();
+        }
+        let resume = if recovered {
+            self.start_services()
+        } else if self.plan.is_none() && !self.loading {
+            self.prepare()
+        } else {
+            Task::none()
+        };
+        match result {
+            Ok(()) => {
+                self.journal.success(if recovered {
+                    "Игра из прошлого сеанса закрыта"
+                } else {
+                    "Игра закрыта штатно"
+                });
+                self.notice = Some("Игра закрыта".into());
+            }
+            Err(game::Failure::Stopped) => {
+                self.journal.info("Запуск остановлен пользователем");
+                self.notice = Some(game::Failure::Stopped.to_string());
+            }
+            Err(reason) => self.launch_failed(reason),
+        }
+        let window = self.minimized.take().or(self.window).filter(|_| show);
+        Task::batch([window.map_or_else(Task::none, restore), resume])
+    }
+
     pub(super) fn launch_failed(&mut self, reason: game::Failure) {
         self.journal.failure(reason);
         self.launch_error = Some(reason);
@@ -36,14 +195,13 @@ impl App {
         let Some(plan) = self.plan.clone() else {
             return Task::none();
         };
-        if target != Target::Java {
-            match &self.account {
-                None => return self.sign_in(true, Some(AfterLogin::Install(target))),
-                Some(account) if account.needs_refresh() => {
-                    return self.sign_in(false, Some(AfterLogin::Install(target)));
-                }
-                _ => {}
-            }
+        if target != Target::Java
+            && self
+                .account
+                .as_ref()
+                .is_none_or(|account| account.needs_refresh())
+        {
+            return self.login_for(target);
         }
         self.memory = crate::memory::Memory::read();
         self.journal.prepare(
@@ -155,16 +313,32 @@ impl App {
         self.job_id += 1;
         let id = self.job_id;
         self.job = Some(Job::Starting);
+        let (control, decisions) = tokio::sync::mpsc::channel(1);
+        self.startup = Startup {
+            control: Some(control),
+            prompt: None,
+        };
+        let session = self
+            .track_session
+            .then(|| (self.root.clone(), self.prefs.version.clone()));
         #[cfg(windows)]
         crate::desktop::playing(true);
         self.journal.success("Java и файлы игры проверены");
         self.journal.info("Запуск процесса игры");
-        Task::stream(iced::stream::channel(2, async move |mut sender| {
+        Task::stream(iced::stream::channel(6, async move |mut sender| {
             let result = match spawn.await {
                 Err(failure) => Err(failure),
                 Ok(child) => {
+                    if let Some((root, version)) = session
+                        && super::session::record_game(&root, version, &child).is_err()
+                    {
+                        let _ = sender.send(Message::TrackingFailed(id)).await;
+                    }
                     let _ = sender.send(Message::Spawned(id)).await;
-                    game::monitor(child).await
+                    game::monitor(child, decisions, |event| {
+                        let _ = sender.try_send(Message::LaunchProgress(id, event));
+                    })
+                    .await
                 }
             };
             drop(lease);

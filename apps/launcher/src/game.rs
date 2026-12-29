@@ -1,7 +1,11 @@
 mod diagnosis;
+mod startup;
 #[cfg(test)]
 pub(crate) use diagnosis::Cause;
 pub use diagnosis::{Failure, monitor};
+#[cfg(all(test, windows))]
+pub(crate) use startup::waiting_child;
+pub use startup::{Decision, Event};
 
 use crate::{
     auth::Account,
@@ -19,14 +23,7 @@ use tokio::{
 };
 
 fn java(path: &Path) -> Command {
-    let mut command = Command::new(path);
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    command
+    crate::background_command(path).into()
 }
 
 pub async fn check_java(plan: &Plan) -> Result<(), Failure> {
@@ -206,10 +203,12 @@ mod tests {
         let root = temp.path().join("Мои игры");
         let http = crate::download::client().unwrap();
         let releases = crate::catalog::releases(&http).await.unwrap();
+        let catalog = crate::catalog::Catalog::new(&http, &root);
         let account = Account::fixture();
         for (id, major) in [("1.21.1", 21), ("1.20.1", 17)] {
             let release = releases.iter().find(|r| r.id == id).unwrap();
-            let plan = crate::catalog::prepare(&http, &root, release, &Settings::default())
+            let plan = catalog
+                .prepare(release, &Settings::default())
                 .await
                 .unwrap();
             let prefs = Settings {
@@ -303,9 +302,12 @@ mod tests {
             .env(CHILD, "1")
             .kill_on_drop(true);
         let child = spawn(&mut command).unwrap();
-        let outcome = tokio::time::timeout(Duration::from_secs(15), monitor(child))
-            .await
-            .unwrap();
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(15),
+            monitor(child, tokio::sync::mpsc::channel(1).1, |_| {}),
+        )
+        .await
+        .unwrap();
         assert_eq!(
             outcome,
             Err(Failure::Exit {

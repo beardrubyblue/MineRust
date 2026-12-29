@@ -121,6 +121,7 @@ pub enum Failure {
     Arguments,
     Spawn,
     Wait,
+    Stopped,
     Exit { code: Option<i32>, cause: Cause },
 }
 
@@ -186,6 +187,7 @@ impl fmt::Display for Failure {
             Self::Directory => f.write_str("Не удалось подготовить папку игры. Проверьте права на запись и свободное место."),
             Self::Arguments => f.write_str("Не удалось подготовить параметры запуска. Обновите каталог и проверьте файлы."),
             Self::Spawn => f.write_str("Не удалось запустить процесс игры. Проверьте выбранную Java и путь к игре."),
+            Self::Stopped => f.write_str("Запуск игры остановлен."),
             Self::Wait => f.write_str("Не удалось получить код завершения игры. Убедитесь, что она закрыта."),
             Self::Exit { code, cause } => {
                 match code {
@@ -219,7 +221,11 @@ async fn read_pipe(mut pipe: impl AsyncRead + Unpin) -> Cause {
     cause
 }
 
-pub async fn monitor(mut child: Child) -> Result<(), Failure> {
+pub async fn monitor(
+    mut child: Child,
+    control: tokio::sync::mpsc::Receiver<super::Decision>,
+    report: impl FnMut(super::Event),
+) -> Result<(), Failure> {
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     let mut drain = std::pin::pin!(async {
@@ -241,15 +247,16 @@ pub async fn monitor(mut child: Child) -> Result<(), Failure> {
         );
         out.max(err)
     });
+    let mut wait = std::pin::pin!(super::startup::wait(&mut child, control, report));
     let (exit, cause) = tokio::select! {
-        status = child.wait() => {
+        status = &mut wait => {
             // A descendant may inherit a writer after Java exits.
             let cause = tokio::time::timeout(Duration::from_secs(1), &mut drain).await.unwrap_or_default();
             (status, cause)
         }
-        cause = &mut drain => (child.wait().await, cause),
+        cause = &mut drain => (wait.await, cause),
     };
-    let status = exit.map_err(|_| Failure::Wait)?;
+    let status = exit?;
     if status.success() {
         Ok(())
     } else {

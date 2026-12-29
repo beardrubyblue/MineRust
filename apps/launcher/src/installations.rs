@@ -158,6 +158,11 @@ impl Lease {
         Ok(Self { _lock: lock, dir })
     }
 
+    #[cfg(windows)]
+    pub fn existing(root: &Path, id: &str) -> Result<Self> {
+        Self::acquire(root, id, false)
+    }
+
     pub fn install(root: &Path, id: &str) -> Result<Self> {
         Self::acquire(root, id, true)
     }

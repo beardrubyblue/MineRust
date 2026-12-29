@@ -22,6 +22,25 @@ use minerust_protocol::{PROTOCOL_VERSION, status};
 use std::{env, io, net::SocketAddr, process::ExitCode, time::Duration};
 use tokio::{net::TcpStream, time::timeout};
 
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+// Neither a Java probe, the game nor the updater needs a separate console.
+// Callers opt in to capturing only the pipes they actually consume.
+fn background_command(exe: &Path) -> Command {
+    let mut child = Command::new(exe);
+    child
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        child.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    child
+}
+
 fn main() -> ExitCode {
     // The updater checks the downloaded build before replacing the launcher.
     // This mode never opens the GUI or reads the player's profile.
@@ -77,7 +96,9 @@ async fn preview(id: &str) -> Result<()> {
         .iter()
         .find(|r| r.id == id)
         .context("В каталоге нет подходящего выпуска")?;
-    let plan = catalog::prepare(&http, &root, release, &prefs).await?;
+    let plan = catalog::Catalog::new(&http, &root)
+        .prepare(release, &prefs)
+        .await?;
     println!(
         "{} официальных выпусков · Minecraft {} · Java {} · {} файлов (Java — {}) · {}",
         releases.len(),

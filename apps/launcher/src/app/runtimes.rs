@@ -1,6 +1,6 @@
 use super::{App, Job, Message, Page, Section, Target};
 use crate::{
-    catalog, download, game,
+    download, game,
     java::{self, Origin, Runtime, Search},
 };
 use anyhow::{Context, Result, ensure};
@@ -220,6 +220,7 @@ impl App {
         self.runtimes.installing = Some(major);
         self.journal.info("Проверка и установка Java от Mojang");
         let (http, root, progress) = (self.http.clone(), self.root.clone(), self.progress.clone());
+        let catalog = self.catalog.clone();
         let job = self.job_id + 1;
         Ok(self.job(
             Job::Download(Target::Java),
@@ -229,19 +230,17 @@ impl App {
                         let runtime = match current {
                             Some(runtime) => runtime,
                             None => {
-                                catalog::version_info(
-                                    &http,
-                                    &reference.context("Не найден выпуск Mojang")?,
-                                )
-                                .await?
-                                .java_version
+                                catalog
+                                    .version_info(&reference.context("Не найден выпуск Mojang")?)
+                                    .await?
+                                    .java_version
                             }
                         };
                         ensure!(
                             runtime.major_version == major,
                             "Версия Java в каталоге Mojang изменилась"
                         );
-                        let (exe, files) = catalog::java_files(&http, &root, &runtime).await?;
+                        let (exe, files) = catalog.java_files(&runtime).await?;
                         download::install(&http, &root, &files, progress.clone()).await?;
                         progress.validating_java();
                         game::probe_java(&exe, major).await?;

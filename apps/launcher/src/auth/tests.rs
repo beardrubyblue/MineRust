@@ -300,6 +300,54 @@ async fn missing_game_access_stops_login_before_returning_an_account() {
 }
 
 #[tokio::test]
+async fn transient_outage_retries_only_the_failed_stage_once() {
+    let http = mock_client();
+    let mut replies = successful_replies();
+    replies.insert(
+        3,
+        (
+            "GET /entitlements/mcstore",
+            503,
+            json!({"error":"private-value"}),
+        ),
+    );
+    let (url, worker) = mock_server(replies).await;
+    let account = mock_minecraft(&http, &url, "test").await.unwrap();
+    assert_eq!(account.name, "Player");
+    let requests = worker.await.unwrap();
+    assert_eq!(requests.len(), 6);
+    assert_eq!(requests[3], requests[4]);
+
+    let (url, worker) = mock_server(vec![("GET /profile", 503, json!({})); 2]).await;
+    let error = service(http.get(format!("{url}/profile")), Step::Profile)
+        .await
+        .unwrap_err();
+    assert!(error.is::<Temporary>() && error.to_string().contains("503"));
+    assert_eq!(worker.await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn codes_refresh_tokens_and_denied_requests_are_never_replayed() {
+    let http = mock_client();
+    for (step, status) in [
+        (Step::Microsoft, 503),
+        (Step::Refresh, 503),
+        (Step::Minecraft, 403),
+        (Step::Xsts, 429),
+    ] {
+        let (url, worker) =
+            mock_server(vec![("POST /", status, json!({"error":"private-value"}))]).await;
+        let err = service(http.post(url), step).await.unwrap_err();
+        assert_eq!(err.is::<Temporary>(), status == 503);
+        assert!(!format!("{err:#}").contains("private-value"));
+        assert_eq!(worker.await.unwrap().len(), 1);
+        if status == 503 {
+            assert!(err.to_string().contains("503"));
+        }
+    }
+}
+
+#[tokio::test]
 async fn lost_connection_is_reported_without_request_details() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/private-value", listener.local_addr().unwrap());

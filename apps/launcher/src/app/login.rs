@@ -1,4 +1,4 @@
-use super::{Account, App, Job, Lease, Message, Page, Response, Target, auth, report};
+use super::{Account, App, Job, Lease, Message, Page, Target, auth};
 use anyhow::Result;
 use iced::{Task, futures::SinkExt};
 use std::sync::Arc;
@@ -9,9 +9,33 @@ pub(super) enum AfterLogin {
     Launch(Arc<Lease>),
 }
 
+#[derive(Clone, Debug)]
+pub(super) struct Failure {
+    message: String,
+    temporary: bool,
+}
+
+impl From<anyhow::Error> for Failure {
+    fn from(error: anyhow::Error) -> Self {
+        Self {
+            temporary: error.is::<auth::Temporary>(),
+            message: error.to_string(),
+        }
+    }
+}
+
+pub(super) type Outcome = Result<Option<Arc<Account>>, Failure>;
+
+pub(super) struct Retry {
+    pub restore: bool,
+    target: Option<Target>,
+    plan_id: u64,
+}
+
 pub(super) struct Login {
     pub step: auth::Step,
-    pub failed: bool,
+    pub retry: Option<Retry>,
+    profile: Option<String>,
     pub after: Option<AfterLogin>,
 }
 
@@ -19,7 +43,8 @@ impl Default for Login {
     fn default() -> Self {
         Self {
             step: auth::Step::Browser,
-            failed: false,
+            retry: None,
+            profile: None,
             after: None,
         }
     }
@@ -49,7 +74,8 @@ impl App {
         };
         self.login = Login {
             step,
-            failed: false,
+            retry: None,
+            profile: self.account.as_ref().map(|account| account.uuid.clone()),
             after,
         };
         // Six steps at most, plus the final result. Only fixed labels reach the journal.
@@ -63,46 +89,84 @@ impl App {
                 let _ = sender
                     .send(Message::SignedIn(
                         id,
-                        report(result.map(|a| a.map(Arc::new))),
+                        result.map(|a| a.map(Arc::new)).map_err(Failure::from),
                     ))
                     .await;
             })),
         )
     }
 
-    pub(super) fn finish_login(
-        &mut self,
-        result: Response<Option<Arc<Account>>>,
-    ) -> Result<Task<Message>> {
+    pub(super) fn login_for(&mut self, target: Target) -> Task<Message> {
+        let after = Some(AfterLogin::Install(target));
+        if let Some(retry) = &self.login.retry {
+            return self.continue_login(!retry.restore, after);
+        }
+        self.sign_in(self.account.is_none(), after)
+    }
+
+    pub(super) fn retry_login(&mut self) -> Task<Message> {
+        let Some(retry) = self.login.retry.take() else {
+            return Task::none();
+        };
+        // Release the lease on failure. An explicit retry rechecks the files
+        // and reacquires the lock before it can ever launch a JVM.
+        let after = retry
+            .target
+            .filter(|_| self.plan_id == retry.plan_id && self.plan.is_some())
+            .map(AfterLogin::Install);
+        self.continue_login(!retry.restore, after)
+    }
+
+    fn continue_login(&mut self, interactive: bool, after: Option<AfterLogin>) -> Task<Message> {
+        let profile = self.login.profile.take();
+        let task = self.sign_in(interactive, after);
+        self.login.profile = profile;
+        task
+    }
+
+    pub(super) fn finish_login(&mut self, result: Outcome) -> Result<Task<Message>> {
         self.abort = None;
         let was_restore = self.job.take() == Some(Job::Restore);
         let after = self.login.after.take();
-        let previous = self.account.take();
+        self.account = None;
+        let retry = |restore| {
+            Some(Retry {
+                restore,
+                target: after.as_ref().map(|action| match action {
+                    AfterLogin::Install(target) => *target,
+                    AfterLogin::Launch(_) => Target::Play,
+                }),
+                plan_id: self.plan_id,
+            })
+        };
         let account = match result {
-            Err(message) => {
-                self.login.failed = true;
+            Err(error) => {
+                self.login.retry = retry(was_restore && error.temporary);
                 self.journal.error(self.login.step.failure_notice());
                 let (step, _) = self.login.step.status();
-                anyhow::bail!("Вход · шаг {step} из 6. {message}")
+                anyhow::bail!("Вход · шаг {step} из 6. {}", error.message)
             }
             Ok(None) if was_restore && matches!(after, Some(AfterLogin::Install(_))) => {
-                self.account = previous;
-                return Ok(self.sign_in(true, after));
+                return Ok(self.continue_login(true, after));
             }
             Ok(None) if after.is_none() => return Ok(Task::none()),
             Ok(None) => {
-                self.login.failed = true;
+                self.login.retry = retry(false);
                 self.journal.error("Сохранённая сессия отсутствует");
                 anyhow::bail!("Войдите заново. Проверенные файлы сохранены.")
             }
             Ok(Some(account)) => account,
         };
         if account.needs_refresh() {
-            self.login.failed = true;
+            self.login.retry = retry(false);
             self.journal.error("Сервис вернул слишком короткую сессию");
             anyhow::bail!("Не удалось продлить сессию Minecraft. Повторите вход.")
         }
-        let changed = previous.is_some_and(|old| old.uuid != account.uuid);
+        let changed = self
+            .login
+            .profile
+            .take()
+            .is_some_and(|id| id != account.uuid);
         self.account = Some(account);
         self.journal.success("Профиль и право на игру подтверждены");
         if changed && after.is_some() {

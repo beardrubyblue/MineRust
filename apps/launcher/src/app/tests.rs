@@ -318,7 +318,7 @@ fn settings_cancel_discards_changes_and_save_persists_memory() {
     assert_eq!(Settings::load(dir.path()).unwrap().memory_gb, 6);
 }
 
-async fn run_task(app: &mut App, mut task: Task<Message>) {
+pub(super) async fn run_task(app: &mut App, mut task: Task<Message>) {
     while let Some(mut actions) = task::into_stream(task) {
         let Some(Action::Output(message)) = actions.next().await else {
             panic!("Expected an application message");

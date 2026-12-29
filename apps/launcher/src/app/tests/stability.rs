@@ -49,6 +49,42 @@ fn offline_picker_cannot_install_and_reconnect_uses_the_users_selection() {
 }
 
 #[test]
+fn unchanged_display_rows_skip_the_write_but_refresh_live_sources() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    catalog::remember(root, &example_releases()).unwrap();
+    let file = root.join("cache/releases.json");
+    let raw = fs::read_to_string(&file).unwrap() + "\n";
+    fs::write(&file, &raw).unwrap();
+    let mut app = new_app(root);
+    assert!(!app.selected().unwrap().supported());
+    let _ = app.update(Message::Catalog(app.plan_id, Ok(example_releases())));
+    assert!(app.selected().unwrap().supported());
+    assert_eq!(fs::read_to_string(&file).unwrap(), raw);
+    let mut changed = example_releases();
+    changed.pop();
+    let _ = app.update(Message::Catalog(app.plan_id, Ok(changed)));
+    assert_eq!(catalog::saved_releases(root).unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn superseded_and_closed_plan_requests_are_cancelled_before_polling() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = new_app(dir.path());
+    let obsolete = app.plan_task(|_| {
+        Task::perform(
+            async { panic!("Obsolete request should never run") },
+            |()| Message::Reload,
+        )
+    });
+    let closing = app.load();
+    let _ = app.update(Message::CloseRequested(window::Id::unique()));
+    for cancelled in [obsolete, closing] {
+        assert!(task::into_stream(cancelled).unwrap().next().await.is_none());
+    }
+}
+
+#[test]
 fn stale_catalog_or_failed_refresh_never_overwrites_a_new_selection() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

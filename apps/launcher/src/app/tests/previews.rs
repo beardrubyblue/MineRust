@@ -62,6 +62,13 @@ async fn render_previews() {
         let _ = app.job(Job::Login, Task::none());
         app.login.step = auth::Step::Minecraft;
         render(&app, &destination, "sign-in", 840, 540);
+        let _ = app.job(Job::Restore, Task::none());
+        let error = anyhow::Error::new(auth::Temporary(
+            "Нет связи с сервисом «Minecraft Services». Проверьте подключение к интернету".into(),
+        ));
+        let _ = app.update(Message::SignedIn(app.job_id, Err(error.into())));
+        render(&app, &destination, "retry-sign-in", 840, 540);
+        app.login = Default::default();
         let _ = app.job(Job::Download(Target::Play), Task::none());
         app.progress = Progress::preview(642_500_000, 1_019_000_000, 2351, 4349, 8_800_000);
         render(&app, &destination, "download", 840, 540);
@@ -189,9 +196,21 @@ async fn render_previews() {
     app.journal.info("Подготовка к запуску");
     app.journal.success("Java и файлы игры проверены");
     app.journal.info("Запуск процесса игры");
+    app.job = Some(Job::Starting);
+    let _ = app.update(Message::Spawned(app.job_id));
+    let _ = app.update(Message::LaunchProgress(app.job_id, game::Event::Slow));
+    render(&app, &destination, "slow-start", 840, 540);
+    let _ = app.update(Message::StartupChoice(
+        app.job_id,
+        crate::app::launch::Choice::Ask,
+    ));
+    render(&app, &destination, "confirm-stop", 840, 540);
+    app.startup = Default::default();
     app.job = Some(Job::Game);
-    app.journal.success("Процесс игры запущен");
     render(&app, &destination, "running", 840, 540);
+    app.recovered_version = Some(app.prefs.version.clone());
+    render(&app, &destination, "recovered-game", 840, 540);
+    app.recovered_version = None;
     let _ = app.update(Message::Exited(
         app.job_id,
         Err(game::Failure::Exit {

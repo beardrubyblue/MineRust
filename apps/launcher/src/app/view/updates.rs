@@ -4,11 +4,12 @@ use crate::updates::{CURRENT, SUPPORTED};
 use iced::widget::column;
 
 fn control_button(label: &'static str, action: Action, bright: bool, enabled: bool) -> Ui<'static> {
-    button(text(label).size(14).font(MED))
-        .padding([8, 14])
-        .style(if bright { primary } else { control })
-        .on_press_maybe(enabled.then_some(Message::Update(action)))
-        .into()
+    action_button(
+        text(label),
+        enabled.then_some(Message::Update(action)),
+        bright,
+    )
+    .into()
 }
 
 impl App {
@@ -54,25 +55,14 @@ impl App {
                     return current.into();
                 };
                 let fraction = info.fraction();
-                let progress = progress_bar(0.0..=1., fraction)
-                    .girth(5)
-                    .length(175)
-                    .style(|_| progress_bar::Style {
-                        background: LINE.into(),
-                        bar: ACCENT.into(),
-                        border: Border::default().rounded(4.),
-                    });
+                let progress = progress_line(fraction, ACCENT, 4.).girth(5).length(175);
                 let percent = (fraction * 100.) as u32;
                 let caption = if info.paused {
                     format!("Пауза   {percent}%")
                 } else if info.received >= info.bytes {
                     "Проверка SHA-256".into()
-                } else if let (Some(rate), Some(eta)) = (info.speed, info.eta()) {
-                    format!(
-                        "{percent}% · {}/с · ≈ {}",
-                        format_size(rate),
-                        transfer::time_left(eta)
-                    )
+                } else if let Some((rate, eta)) = transfer::speed(info) {
+                    format!("{percent}% · {rate} · ≈ {eta}")
                 } else {
                     format!("Загрузка   {percent}%")
                 };

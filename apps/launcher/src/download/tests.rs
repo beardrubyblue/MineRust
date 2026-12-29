@@ -1,3 +1,4 @@
+use super::manifest::manifest;
 use super::*;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
@@ -215,6 +216,118 @@ async fn responses(replies: &[Reply]) -> (String, tokio::task::JoinHandle<()>) {
     (url, server)
 }
 
+fn digest(body: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut output = String::new();
+    for byte in Sha1::digest(body) {
+        write!(&mut output, "{byte:02x}").unwrap();
+    }
+    output
+}
+
+#[tokio::test]
+async fn manifests_reuse_only_verified_bytes_and_heal_a_corrupt_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let hash = digest(b"123");
+    let cache = Some((root, hash.as_str()));
+    let path = root.join(format!("cache/manifests/{hash}.json"));
+    let http = mock_client();
+    let (url, server) = responses(&[Send("123"), Send("123"), Send("456")]).await;
+    let request = || http.get(&url);
+    assert_eq!(manifest::<u32>(request, cache).await.unwrap(), 123);
+    assert_eq!(fs::read(&path).await.unwrap(), b"123");
+    // Neither the local filename nor the display-only version list is authoritative.
+    let offline = || panic!("Unexpected request for a verified manifest");
+    assert_eq!(manifest::<u32>(offline, cache).await.unwrap(), 123);
+    assert!(
+        json::<u32>(&http, "https://example.invalid/", cache)
+            .await
+            .is_err()
+    );
+    assert!(
+        manifest::<u32>(offline, Some((root, "../bad")))
+            .await
+            .is_err()
+    );
+    fs::write(&path, "321").await.unwrap();
+    assert_eq!(manifest::<u32>(request, cache).await.unwrap(), 123);
+    assert_eq!(fs::read(&path).await.unwrap(), b"123");
+    let changed = digest(b"456");
+    assert_eq!(
+        manifest::<u32>(request, Some((root, &changed)))
+            .await
+            .unwrap(),
+        456
+    );
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn asset_index_is_accounted_once_and_written_only_during_install() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut index = sample(root, "cache/assets/indexes/17.json");
+    index.source.sha1 = digest(b"123");
+    let files = [index];
+    let (url, server) = responses(&[Send("123")]).await;
+    let hash = &files[0].source.sha1;
+    let data: u32 = manifest(|| mock_client().get(&url), Some((root, hash)))
+        .await
+        .unwrap();
+    assert_eq!(data, 123);
+    server.await.unwrap();
+    let progress = Progress::default();
+    let queue = scan(root, &files, &progress).await.unwrap();
+    assert_eq!((queue.estimate.bytes, queue.saved), (0, 3));
+    assert!(queue.estimate.disk_bytes >= 3);
+    assert!(!files[0].path.exists());
+    transfer(root, queue, &progress, |_| {
+        panic!("Unexpected second index request")
+    })
+    .await
+    .unwrap();
+    assert_eq!(fs::read(&files[0].path).await.unwrap(), b"123");
+    fs::write(&files[0].path, "bad").await.unwrap();
+    fs::write(root.join(format!("cache/manifests/{hash}.json")), "bad")
+        .await
+        .unwrap();
+    let queue = scan(root, &files, &progress).await.unwrap();
+    assert_eq!((queue.estimate.bytes, queue.saved), (3, 0));
+    let (url, server) = responses(&[Send("123")]).await;
+    transfer(root, queue, &progress, |_| mock_client().get(&url))
+        .await
+        .unwrap();
+    server.await.unwrap();
+    assert_eq!(fs::read(&files[0].path).await.unwrap(), b"123");
+}
+
+#[tokio::test]
+async fn bad_manifest_or_unavailable_cache_cannot_replace_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let http = mock_client();
+    let (url, server) = responses(&[Send("bad"), Send("321"), Send("123")]).await;
+    let request = || http.get(&url);
+    let hash = digest(b"123");
+    let bad = digest(b"bad");
+    for digest in [&bad, &hash] {
+        assert!(
+            manifest::<u32>(request, Some((root, digest)))
+                .await
+                .is_err()
+        );
+        assert!(!root.join("cache").exists());
+    }
+    fs::write(root.join("cache"), b"occupied").await.unwrap();
+    assert_eq!(
+        manifest::<u32>(request, Some((root, &hash))).await.unwrap(),
+        123
+    );
+    assert_eq!(fs::read(root.join("cache")).await.unwrap(), b"occupied");
+    server.await.unwrap();
+}
+
 #[tokio::test]
 async fn manifest_retries_truncation_and_stops_on_bad_integrity_or_invalid_json() {
     let http = mock_client();
@@ -222,6 +335,7 @@ async fn manifest_retries_truncation_and_stops_on_bad_integrity_or_invalid_json(
     let n: u32 = manifest(|| http.get(&url), None).await.unwrap();
     assert_eq!(n, 123);
     server.await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
     for (body, digest, text) in [
         ("bad", None, "прочитать ответ"),
         (
@@ -240,7 +354,7 @@ async fn manifest_retries_truncation_and_stops_on_bad_integrity_or_invalid_json(
                 calls.set(calls.get() + 1);
                 http.get(&url)
             },
-            digest,
+            digest.map(|hash| (dir.path(), hash)),
         )
         .await
         .unwrap_err();

@@ -2,7 +2,7 @@
 mod usage;
 use anyhow::{Result, ensure};
 use std::fs::{self, Metadata};
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read};
 use std::path::Path;
 pub use usage::Usage;
 
@@ -75,4 +75,23 @@ pub fn regular(path: &Path) -> Result<Option<Metadata>> {
         "Ожидался обычный файл"
     );
     Ok(meta)
+}
+
+// Bound the read itself as well as the initial length check. The caller
+// checks any ancestors of this directory below the MineRust root.
+pub fn read_limited(dir: &Path, name: &str, limit: u64) -> Result<Option<Vec<u8>>> {
+    if !folder(dir, false)? {
+        return Ok(None);
+    }
+    let path = dir.join(name);
+    let Some(meta) = regular(&path)? else {
+        return Ok(None);
+    };
+    ensure!(meta.len() <= limit, "Файл слишком большой");
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    fs::File::open(path)?
+        .take(limit + 1)
+        .read_to_end(&mut bytes)?;
+    ensure!(bytes.len() as u64 <= limit, "Файл слишком большой");
+    Ok(Some(bytes))
 }

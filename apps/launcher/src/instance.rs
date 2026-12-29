@@ -97,21 +97,15 @@ pub fn mark_window<Message: Send + 'static>(
     root: std::path::PathBuf,
     remember: bool,
 ) -> Task<Message> {
-    use window::raw_window_handle::RawWindowHandle;
     window::oldest()
         .and_then(move |id| {
             let root = root.clone();
-            window::run(id, move |native| {
-                if let Ok(handle) = native.window_handle()
-                    && let RawWindowHandle::Win32(window) = handle.as_raw()
-                {
-                    // SAFETY: the borrowed window is alive for this callback. The
-                    // property is a constant marker, never dereferenced.
-                    unsafe {
-                        let hwnd = window.hwnd.get() as HWND;
-                        SetPropW(hwnd, WINDOW, ptr::dangling_mut());
-                        crate::desktop::attach(hwnd, root, remember);
-                    }
+            crate::desktop::with_window(id, move |hwnd| {
+                // SAFETY: hwnd is borrowed for this callback. The property is
+                // a constant marker and is never dereferenced.
+                unsafe {
+                    SetPropW(hwnd, WINDOW, ptr::dangling_mut());
+                    crate::desktop::attach(hwnd, root, remember);
                 }
             })
         })

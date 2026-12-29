@@ -4,6 +4,7 @@ mod library;
 mod login;
 mod readiness;
 mod runtimes;
+mod session;
 #[cfg(test)]
 mod tests;
 mod updater;
@@ -107,12 +108,14 @@ enum Message {
     OpenJournal,
     CloseRequested(window::Id),
     WindowReady(window::Id),
+    HideAfterFrame(u64),
     #[cfg(windows)]
     TrayFailed(window::Id),
     Link(&'static str),
     Login,
+    RetryLogin(u64),
     LoginStep(u64, auth::Step),
-    SignedIn(u64, Response<Option<Arc<Account>>>),
+    SignedIn(u64, login::Outcome),
     Logout,
     Play,
     Inspect,
@@ -134,6 +137,9 @@ enum Message {
     Cancel,
     Installed(u64, Result<Option<Arc<Lease>>, Arc<anyhow::Error>>),
     Spawned(u64),
+    TrackingFailed(u64),
+    LaunchProgress(u64, game::Event),
+    StartupChoice(u64, launch::Choice),
     Exited(u64, Result<(), game::Failure>),
 }
 
@@ -147,6 +153,7 @@ struct App {
     memory: Memory,
     account: Option<Arc<Account>>,
     login: login::Login,
+    catalog: Arc<catalog::Catalog>,
     releases: Vec<Release>,
     catalog_warning: Option<String>,
     fallback: Option<Arc<Plan>>,
@@ -158,16 +165,22 @@ struct App {
     usage: Option<Usage>,
     measuring: bool,
     minimized: Option<window::Id>,
+    pending_hide: Option<launch::Hide>,
     window: Option<window::Id>,
     picker: Option<Picker>,
     plan: Option<Arc<Plan>>,
     verified_java: Option<PathBuf>,
     runtimes: runtimes::Manager,
     plan_id: u64,
+    planning: Option<iced::task::Handle>,
     loading: bool,
     page: Page,
     job: Option<Job>,
     job_id: u64,
+    startup: launch::Startup,
+    track_session: bool,
+    recovery_pending: bool,
+    recovered_version: Option<String>,
     abort: Option<iced::task::Handle>,
     progress: Progress,
     notice: Option<String>,
@@ -179,13 +192,14 @@ struct App {
 pub fn run() -> Result<()> {
     let root = settings::data_root()?;
     let http = download::client()?;
+    let session_root = root.clone();
     let new = move || {
         let mut app = App::new(root.clone(), http.clone());
         app.journal.enable(&root);
         if let Some(message) = app.settings_warning {
             app.journal.error(message);
         }
-        let mut tasks = vec![app.load(), app.scan_library()];
+        let mut tasks = vec![app.begin_session()];
         #[cfg(windows)]
         tasks.push(crate::instance::mark_window(
             root.clone(),
@@ -194,9 +208,6 @@ pub fn run() -> Result<()> {
         tasks.push(window::oldest().and_then(|id| Task::done(Message::WindowReady(id))));
         if crate::updates::SUPPORTED {
             tasks.push(app.update_launcher(updater::Action::Check));
-        }
-        if app.settings_warning.is_none() && !app.prefs.client_id.is_empty() {
-            tasks.push(app.sign_in(false, None));
         }
         (app, Task::batch(tasks))
     };
@@ -218,7 +229,10 @@ pub fn run() -> Result<()> {
         .default_font(view::FONT)
         .subscription(App::subscription)
         .run()
-        .map_err(|e| anyhow::anyhow!("{e}"))
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    // An unavailable checkpoint must not turn a normal window close into a crash.
+    let _ = session::clear(&session_root);
+    Ok(())
 }
 
 impl App {
@@ -226,6 +240,7 @@ impl App {
         let (prefs, settings_warning) = Settings::recover(&root);
         let releases = catalog::saved_releases(&root).unwrap_or_default();
         Self {
+            catalog: Arc::new(catalog::Catalog::new(&http, &root)),
             root,
             http,
             prefs: prefs.clone(),
@@ -245,16 +260,22 @@ impl App {
             usage: None,
             measuring: false,
             minimized: None,
+            pending_hide: None,
             window: None,
             picker: None,
             plan: None,
             verified_java: None,
             runtimes: runtimes::Manager::default(),
             plan_id: 0,
+            planning: None,
             loading: true,
             page: Page::Home,
             job: None,
             job_id: 0,
+            startup: launch::Startup::default(),
+            track_session: false,
+            recovery_pending: false,
+            recovered_version: None,
             abort: None,
             progress: Progress::default(),
             notice: None,
@@ -273,6 +294,13 @@ impl App {
             matches!(event, iced::Event::Window(window::Event::Focused))
                 .then_some(Message::WindowReady(id))
         }));
+        if self.pending_hide.is_some() {
+            subscriptions.push(
+                window::frames()
+                    .with(self.job_id)
+                    .map(|(id, _)| Message::HideAfterFrame(id)),
+            );
+        }
         if self.job.is_none()
             && (self.page == Page::Settings || (self.page == Page::Home && self.prefs.auto_memory))
         {
@@ -301,22 +329,32 @@ impl App {
         Subscription::batch(subscriptions)
     }
 
+    fn plan_task(&mut self, make: impl FnOnce(u64) -> Task<Message>) -> Task<Message> {
+        self.catalog_warning = None;
+        self.loading = true;
+        self.plan_id += 1;
+        // Cancel superseded network work. The generation still rejects any
+        // completion already queued on the UI thread.
+        let (task, handle) = make(self.plan_id).abortable();
+        self.planning = Some(handle.abort_on_drop());
+        task
+    }
+
     fn load(&mut self) -> Task<Message> {
         self.picker = None;
-        self.catalog_warning = None;
         if self.plan.is_some() {
             self.fallback = self.plan.take();
         }
-        self.loading = true;
-        self.plan_id += 1;
-        let id = self.plan_id;
         let http = self.http.clone();
-        Task::perform(
-            async move { report(catalog::releases(&http).await) },
-            move |result| Message::Catalog(id, result),
-        )
+        self.plan_task(|id| {
+            Task::perform(
+                async move { report(catalog::releases(&http).await) },
+                move |result| Message::Catalog(id, result),
+            )
+        })
     }
     fn catalog_failed(&mut self, reason: &str) {
+        self.planning = None;
         self.loading = false;
         self.plan = self.fallback.take();
         let note = if self.plan.is_some() {
@@ -336,22 +374,15 @@ impl App {
         let Some(release) = self.selected().filter(|r| r.supported()).cloned() else {
             return Task::none();
         };
-        self.catalog_warning = None;
         self.plan = None;
-        self.loading = true;
-        self.plan_id += 1;
-        let id = self.plan_id;
-        let (http, root, java) = (self.http.clone(), self.root.clone(), self.prefs.clone());
-        Task::perform(
-            async move {
-                report(
-                    catalog::prepare(&http, &root, &release, &java)
-                        .await
-                        .map(Arc::new),
-                )
-            },
-            move |result| Message::Prepared(id, result),
-        )
+        let catalog = self.catalog.clone();
+        let java = self.prefs.clone();
+        self.plan_task(|id| {
+            Task::perform(
+                async move { report(catalog.prepare(&release, &java).await.map(Arc::new)) },
+                move |result| Message::Prepared(id, result),
+            )
+        })
     }
 
     fn job(&mut self, job: Job, task: Task<Message>) -> Task<Message> {
@@ -378,6 +409,7 @@ impl App {
         let root = self.root.clone();
         let http = self.http.clone();
         let java = self.prefs.clone();
+        let catalog = self.catalog.clone();
         self.library.checking = Some(version.to_owned());
         self.journal.info("Начата проверка файлов");
         self.progress = Progress::default();
@@ -394,7 +426,7 @@ impl App {
                                 None => {
                                     let release =
                                         release.context("Выпуск отсутствует в каталоге Mojang")?;
-                                    Arc::new(catalog::prepare(&http, &root, &release, &java).await?)
+                                    Arc::new(catalog.prepare(&release, &java).await?)
                                 }
                             };
                             readiness::check(&http, &root, &plan, progress).await
@@ -418,7 +450,7 @@ impl App {
         };
         if self.error.is_none() {
             self.launch_error = None;
-            self.login.failed = false;
+            self.login.retry = None;
         }
         task
     }
@@ -438,6 +470,7 @@ impl App {
         }
         if let Message::WindowReady(id) = message {
             self.window = Some(id);
+            self.pending_hide = None;
             self.minimized = None;
             return Ok(Task::none());
         }
@@ -459,11 +492,15 @@ impl App {
                     | Message::Pause(..)
                     | Message::RetryDownload(_)
                     | Message::CloseRequested(_)
+                    | Message::HideAfterFrame(_)
                     | Message::ToggleJournal
                     | Message::Measured(_)
                     | Message::CopyJournal
                     | Message::OpenJournal
                     | Message::Spawned(_)
+                    | Message::TrackingFailed(_)
+                    | Message::LaunchProgress(..)
+                    | Message::StartupChoice(..)
                     | Message::Library(library::Action::Scanned(..) | library::Action::Removed(..))
                     | Message::Progress
                     | Message::LoginStep(..)
@@ -536,26 +573,27 @@ impl App {
                     self.draft.set_java(major, path);
                 }
             }
+            Message::HideAfterFrame(id) if self.job_id == id => {
+                if let Some(hide) = self.pending_hide.take()
+                    && let Some(id) = self.minimized
+                {
+                    return Ok(hide.run(id));
+                }
+            }
             Message::CloseRequested(id) => {
                 #[cfg(windows)]
                 if !crate::desktop::quitting() && self.prefs.close_to_tray {
-                    self.minimized = Some(id);
-                    return Ok(crate::desktop::to_tray(id).then(move |hidden| {
-                        if hidden {
-                            Task::none()
-                        } else {
-                            Task::done(Message::TrayFailed(id))
-                        }
-                    }));
+                    return Ok(self.hide_window(id, launch::Hide::Tray));
                 }
                 if matches!(self.job, Some(Job::Starting | Job::Game)) {
-                    self.minimized = Some(id);
-                    return Ok(window::minimize(id, true));
+                    return Ok(self.hide_window(id, launch::Hide::Minimize));
                 }
                 // Invalidate queued login or download completions before the
                 // window manager receives the close command.
                 self.updater.cancel();
                 self.runtimes.stop();
+                self.planning = None;
+                self.plan_id += 1;
                 self.login.after = None;
                 if let Some(handle) = self.abort.take() {
                     handle.abort();
@@ -624,12 +662,15 @@ impl App {
                 }
                 if self.releases != releases {
                     self.library.checks.clear();
-                    if catalog::remember(&self.root, &releases).is_err() {
+                    if !catalog::same_listing(&self.releases, &releases)
+                        && catalog::remember(&self.root, &releases).is_err()
+                    {
                         self.journal.error(
                             "Не удалось сохранить копию каталога. Список доступен в этом сеансе.",
                         );
                     }
                 }
+                self.catalog = Arc::new(catalog::Catalog::new(&self.http, &self.root));
                 self.releases = releases;
                 if self.selected().is_none() {
                     self.prefs.version = self.releases[0].id.clone();
@@ -687,6 +728,7 @@ impl App {
                 return Ok(self.prepare());
             }
             Message::Prepared(id, result) if id == self.plan_id => {
+                self.planning = None;
                 self.loading = false;
                 match result {
                     Ok(plan) => {
@@ -785,6 +827,7 @@ impl App {
                 self.library.confirm = None;
                 return Ok(self.sign_in(true, None));
             }
+            Message::RetryLogin(id) if id == self.job_id => return Ok(self.retry_login()),
             Message::Logout => {
                 auth::logout(&self.prefs.client_id)?;
                 self.account = None;
@@ -939,39 +982,27 @@ impl App {
             {
                 return self.finish_install(result);
             }
+            Message::TrackingFailed(id) if id == self.job_id && self.job == Some(Job::Starting) => {
+                self.journal
+                    .error("Не удалось сохранить данные для восстановления игры");
+            }
             Message::Spawned(id) if id == self.job_id && self.job == Some(Job::Starting) => {
-                self.job = Some(Job::Game);
                 self.journal.success("Процесс игры запущен");
-                if self.prefs.minimize_on_launch
-                    && self.minimized.is_none()
-                    && let Some(id) = self.window
-                {
-                    self.minimized = Some(id);
-                    return Ok(window::minimize(id, true));
-                }
+            }
+            Message::LaunchProgress(id, event)
+                if id == self.job_id && self.job == Some(Job::Starting) =>
+            {
+                return Ok(self.launch_progress(event));
+            }
+            Message::StartupChoice(id, choice)
+                if id == self.job_id && self.job == Some(Job::Starting) =>
+            {
+                self.startup.choose(choice);
             }
             Message::Exited(id, result)
                 if id == self.job_id && matches!(self.job, Some(Job::Starting | Job::Game)) =>
             {
-                self.job = None;
-                #[cfg(windows)]
-                crate::desktop::playing(false);
-                let restore = self.prefs.restore_on_exit || result.is_err();
-                match result {
-                    Ok(()) => {
-                        self.journal.success("Игра закрыта штатно");
-                        self.notice = Some("Игра закрыта".into());
-                    }
-                    Err(reason) => self.launch_failed(reason),
-                }
-                if let Some(window) = self.minimized.take().or(self.window)
-                    && restore
-                {
-                    #[cfg(windows)]
-                    return Ok(crate::desktop::restore(window));
-                    #[cfg(not(windows))]
-                    return Ok(window::minimize(window, false));
-                }
+                return Ok(self.game_exited(result));
             }
             _ => {}
         }

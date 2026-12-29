@@ -41,11 +41,8 @@ struct Placement {
 
 impl Placement {
     fn load(root: &Path) -> Option<Self> {
-        let path = root.join(FILE);
-        if !storage::folder(root, false).ok()? || storage::regular(&path).ok()??.len() > 1024 {
-            return None;
-        }
-        let data: Self = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+        let data: Self =
+            serde_json::from_slice(&storage::read_limited(root, FILE, 1024).ok()??).ok()?;
         ((840..=16384).contains(&data.width)
             && (540..=16384).contains(&data.height)
             && data.left.unsigned_abs() <= 65536
@@ -271,28 +268,28 @@ unsafe extern "system" fn callback(
     unsafe { DefSubclassProc(hwnd, msg, wp, lp) }
 }
 
-pub fn to_tray(id: window::Id) -> Task<bool> {
+// Resolve the borrowed native handle only on the iced event thread.
+pub(crate) fn with_window<T: Default + Send + 'static>(
+    id: window::Id,
+    action: impl FnOnce(HWND) -> T + Send + 'static,
+) -> Task<T> {
     use window::raw_window_handle::RawWindowHandle;
-    window::run(id, |native| {
+    window::run(id, move |native| {
         if let Ok(handle) = native.window_handle()
             && let RawWindowHandle::Win32(win) = handle.as_raw()
         {
-            return hide(win.hwnd.get() as HWND);
+            return action(win.hwnd.get() as HWND);
         }
-        false
+        T::default()
     })
 }
 
+pub fn to_tray(id: window::Id) -> Task<bool> {
+    with_window(id, hide)
+}
+
 pub fn restore<Message: Send + 'static>(id: window::Id) -> Task<Message> {
-    use window::raw_window_handle::RawWindowHandle;
-    window::run(id, |native| {
-        if let Ok(handle) = native.window_handle()
-            && let RawWindowHandle::Win32(win) = handle.as_raw()
-        {
-            show(win.hwnd.get() as HWND);
-        }
-    })
-    .discard()
+    with_window(id, show).discard()
 }
 
 #[cfg(test)]
