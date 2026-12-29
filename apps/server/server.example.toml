@@ -1,0 +1,4 @@
+# Copy to .minerust/server.local.toml in the repository root before editing.
+# Use Minecraft Java profile UUIDs, one quoted string per player.
+# An empty list keeps login closed. Every login requires a verified session.
+allowed_uuids = []

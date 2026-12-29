@@ -170,9 +170,15 @@ MineRust keeps its data under `%LOCALAPPDATA%\MineRust` and leaves existing laun
 
 ## Server prototype
 
-The [server](apps/server) and [protocol library](crates/protocol) currently support server-list status and ping for Java Edition 1.21.1 (protocol 767). The server binds to `127.0.0.1:25565` and closes login attempts. Playable worlds and VPS deployment are future work.
+The [server](apps/server) listens only on `127.0.0.1:25565` for Java Edition 1.21.1 (protocol 767). It supports status queries, encrypted login, Mojang session verification and a local UUID allowlist. One verified player at a time can reach the start of Configuration. **Players cannot join a world yet.**
 
-Run the server in one terminal and the status query in another.
+The [first playable server milestone](docs/server-mvp.md) targets a 15-minute run through a flat world and two successful reconnects with an unmodified Java 1.21.1 client. The [protocol notes](docs/server-protocol-767.md) and [acceptance route](docs/acceptance.md#server-route) are in Russian.
+
+### Build and test the server
+
+Server and workspace builds compile [OpenSSL from source](https://docs.rs/openssl/latest/openssl/#vendored). On Windows, use the MSVC C++ build tools and native [Strawberry Perl](https://strawberryperl.com/). If multiple versions of Perl are installed, set `OPENSSL_SRC_PERL` to the full path of the native `perl.exe` before building. On Linux, install a C toolchain, Make and Perl. Building only `minerust-launcher` does not require these server dependencies.
+
+Run both commands from the repository root in separate terminals.
 
 ```powershell
 cargo run --locked -p minerust-server
@@ -182,7 +188,17 @@ cargo run --locked -p minerust-server
 cargo run --locked -p minerust-launcher -- status 127.0.0.1:25565
 ```
 
-The query should print the server version, protocol, player count, and round-trip time. Stop the server with Ctrl+C.
+The query prints the server version, protocol, player count and round-trip time. With no configuration, the server still answers status requests. An attempt to join returns “MineRust · Вход пока закрыт” (login is currently closed).
+
+### Enable online login locally
+
+1. Copy [server.example.toml](apps/server/server.example.toml) to `.minerust/server.local.toml` under the repository root. Create the directory if needed. Keep this file local.
+2. Add your Minecraft Java **profile UUID** as a quoted string inside `allowed_uuids` and restart the server. An empty list keeps login closed. Invalid configuration stops startup.
+3. Start an unmodified Java 1.21.1 client with a valid online session and connect to `127.0.0.1:25565`. The client and server both need access to Mojang's session service. No Microsoft token or launcher client ID goes in the server configuration.
+
+After the client acknowledges login, the server sends “MineRust · Вход подтверждён. Мир ещё не готов” (login confirmed, world pending) and releases the slot. The **Connection Lost** screen with that message is expected at this stage. Stop the server with Ctrl+C.
+
+An unmodified 1.21.1 client launched through Prism on Windows x64 [completed two logins](docs/acceptance.md#server-tests) against the same local server process. This tested server-side session verification. MineRust Launcher sign-in requires a separate check.
 
 ## Development checks
 

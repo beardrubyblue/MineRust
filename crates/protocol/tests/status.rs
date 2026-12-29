@@ -1,3 +1,4 @@
+use minerust_protocol::handshake::{self, Intent};
 use minerust_protocol::status::{self, Players, Status};
 use std::{io::ErrorKind, time::Duration};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
@@ -16,10 +17,12 @@ async fn full_exchange_with_fragmented_packets() {
     let (mut client, mut server) = duplex(3);
     let info = server_info();
     timeout(Duration::from_secs(3), async {
-        let (reply, result) = tokio::join!(
-            status::query(&mut client, "localhost", 25565),
-            status::respond(&mut server, &info)
-        );
+        let (reply, result) = tokio::join!(status::query(&mut client, "localhost", 25565), async {
+            let hello = handshake::read(&mut server).await?;
+            assert_eq!(hello.intent, Intent::Status);
+            assert_eq!(hello.protocol_version, 767);
+            status::respond(&mut server, &info).await
+        });
         result.unwrap();
         let (received, _) = reply.unwrap();
         assert_eq!(received.version.name, "1.21.1");
@@ -35,7 +38,6 @@ async fn full_exchange_with_fragmented_packets() {
 async fn echoes_a_direct_ping_byte_for_byte() {
     let (mut client, mut server) = duplex(128);
     let ping = [9, 1, 255, 0, 0, 2, 4, 6, 8, 10];
-    client.write_all(HANDSHAKE).await.unwrap();
     client.write_all(&ping).await.unwrap();
     client.shutdown().await.unwrap();
     status::respond(&mut server, &server_info()).await.unwrap();
@@ -46,16 +48,18 @@ async fn echoes_a_direct_ping_byte_for_byte() {
 }
 
 #[tokio::test]
-async fn rejects_login_instead_of_returning_status() {
+async fn client_sends_one_status_handshake_and_request() {
     let (mut client, mut server) = duplex(128);
-    let mut login = HANDSHAKE.to_vec();
-    *login.last_mut().unwrap() = 2;
-    client.write_all(&login).await.unwrap();
-    client.shutdown().await.unwrap();
-    let error = status::respond(&mut server, &server_info())
-        .await
-        .unwrap_err();
-    assert_eq!(error.kind(), ErrorKind::InvalidData);
+    server.shutdown().await.unwrap();
+    assert!(
+        status::query(&mut client, "localhost", 25565)
+            .await
+            .is_err()
+    );
+    drop(client);
+    let mut sent = vec![];
+    server.read_to_end(&mut sent).await.unwrap();
+    assert_eq!(sent, [HANDSHAKE, &[1, 0]].concat());
 }
 
 #[tokio::test]
@@ -74,8 +78,4 @@ async fn client_rejects_an_unrelated_pong() {
         .await
         .unwrap_err();
     assert_eq!(error.kind(), ErrorKind::InvalidData);
-    let mut sent = [0; 19];
-    server.read_exact(&mut sent).await.unwrap();
-    assert_eq!(&sent[..17], HANDSHAKE);
-    assert_eq!(&sent[17..], &[1, 0]);
 }

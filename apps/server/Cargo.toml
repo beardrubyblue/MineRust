@@ -5,5 +5,13 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-minerust-protocol.workspace = true
+minerust-protocol = { workspace = true, features = ["server"] }
+num-bigint = "0.4"
+openssl = { version = "0.10", features = ["vendored"] }
+reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls-native-roots"] }
+serde.workspace = true
+serde_json.workspace = true
 tokio.workspace = true
+toml = "1"
+uuid = { version = "1", features = ["serde"] }
+zeroize = "1"

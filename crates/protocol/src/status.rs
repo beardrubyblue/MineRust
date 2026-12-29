@@ -1,15 +1,14 @@
 //! Modern Server List Ping. Login and Play are separate protocol states.
 
-use crate::wire::{frame, invalid, put_string, put_varint, send, string, varint};
+use crate::handshake::{self, Intent};
+use crate::wire::{frame, invalid, put_string, send, string, varint};
 use crate::{GAME_VERSION, PROTOCOL_VERSION};
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncWrite};
 
-const HOST_LIMIT: usize = 255;
 const JSON_LIMIT: usize = 32_767;
-const STATUS: i32 = 1;
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Version {
@@ -43,23 +42,11 @@ impl Status {
     }
 }
 
+/// Respond in Status state, after the caller has consumed the handshake.
 pub async fn respond<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut S,
     status: &Status,
 ) -> io::Result<()> {
-    let handshake = frame(stream, 1024).await?;
-    let mut fields = handshake.as_slice();
-    if varint(&mut fields).await? != 0 {
-        return Err(invalid("expected handshake"));
-    }
-    // Clients may use -1 to discover the server version.
-    let _version = varint(&mut fields).await?;
-    let _host = string(&mut fields, HOST_LIMIT).await?;
-    let _port = fields.read_u16().await?;
-    if varint(&mut fields).await? != STATUS || !fields.is_empty() {
-        return Err(invalid("only status is supported"));
-    }
-
     let request = frame(stream, 9).await?;
     if request == [0] {
         let mut response = vec![0];
@@ -88,12 +75,7 @@ pub async fn query<S: AsyncRead + AsyncWrite + Unpin>(
     host: &str,
     port: u16,
 ) -> io::Result<(Status, Duration)> {
-    let mut handshake = vec![0];
-    put_varint(&mut handshake, PROTOCOL_VERSION);
-    put_string(&mut handshake, host, HOST_LIMIT)?;
-    handshake.extend_from_slice(&port.to_be_bytes());
-    put_varint(&mut handshake, STATUS);
-    send(stream, &handshake).await?;
+    handshake::write(stream, host, port, Intent::Status).await?;
     send(stream, &[0]).await?;
 
     let packet = frame(stream, 1 + 3 + JSON_LIMIT * 3).await?;
