@@ -4,7 +4,17 @@ use crate::installations::{Entry, State};
 use iced::widget::column;
 
 impl App {
+    fn installing_game(&self) -> bool {
+        matches!(
+            self.job,
+            Some(Job::Download(Target::Play | Target::Install))
+        )
+    }
+
     pub(super) fn local_status(&self, entry: &Entry) -> (&'static str, Color) {
+        if self.installing_game() && entry.id == self.prefs.version {
+            return ("Устанавливается", GOLD);
+        }
         if self.library.checking.as_ref() == Some(&entry.id) {
             return ("Проверяем…", GOLD);
         }
@@ -37,6 +47,8 @@ impl App {
             (PLAY, "Запуск…", Message::Play)
         } else if self.job == Some(Job::Game) {
             (PLAY, "Игра запущена", Message::Play)
+        } else if self.installing_game() {
+            (DOWNLOAD, "Установка…", Message::InstallVersion)
         } else if self.plan.is_none() && !self.loading {
             (RELOAD, "Повторить", Message::Reload)
         } else if local.is_some_and(|e| e.state == State::Interrupted) {
@@ -296,6 +308,11 @@ impl App {
         } else if self.library.entries.is_empty() {
             let (title, details) = if self.library.scanning {
                 ("Проверяем папку версий…", "")
+            } else if self.installing_game() {
+                (
+                    "Установка Minecraft",
+                    "Версия появится здесь после установки. Ход загрузки виден внизу окна.",
+                )
             } else {
                 (
                     "Нет установленных версий",

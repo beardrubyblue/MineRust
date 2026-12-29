@@ -39,6 +39,14 @@ pub struct Account {
 
 impl Account {
     #[cfg(test)]
+    pub(crate) fn expiring_fixture() -> Self {
+        Self {
+            expires: Instant::now() + Duration::from_secs(30),
+            ..Self::fixture()
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn fixture() -> Self {
         Self {
             name: "test-player".into(),
@@ -214,7 +222,7 @@ async fn callback(mut socket: TcpStream, state: &str, port: u16) -> Result<Optio
     Ok(result)
 }
 
-async fn browser_login(http: &Client, id: &str) -> Result<MsToken> {
+async fn browser_login(http: &Client, id: &str, step: &mut impl FnMut(Step)) -> Result<MsToken> {
     ensure!(cfg!(target_os = "windows"), "Вход доступен на Windows");
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let port = listener.local_addr()?.port();
@@ -250,6 +258,7 @@ async fn browser_login(http: &Client, id: &str) -> Result<MsToken> {
     .await
     .context("Время ожидания входа истекло. Попробуйте ещё раз")??;
     drop(listener);
+    step(Step::Microsoft);
     redeem_code(
         http,
         SERVICES.token,
@@ -305,13 +314,18 @@ async fn refresh_token(http: &Client, url: &str, id: &str, refresh: &str) -> Res
     exchange(request, Step::Refresh).await
 }
 
-pub async fn login(http: &Client, id: &str, interactive: bool) -> Result<Option<Account>> {
+pub async fn login(
+    http: &Client,
+    id: &str,
+    interactive: bool,
+    mut step: impl FnMut(Step),
+) -> Result<Option<Account>> {
     ensure!(
         !id.is_empty(),
         "Вход в этой сборке MineRust пока не настроен"
     );
     let token = if interactive {
-        browser_login(http, id).await?
+        browser_login(http, id, &mut step).await?
     } else {
         let Some(refresh) = vault::read(id)? else {
             return Ok(None);
@@ -323,7 +337,7 @@ pub async fn login(http: &Client, id: &str, interactive: bool) -> Result<Option<
     if !interactive && let Some(refresh) = &token.refresh_token {
         vault::save(id, refresh)?;
     }
-    let account = minecraft(http, &SERVICES, &token.access_token).await?;
+    let account = minecraft(http, &SERVICES, &token.access_token, step).await?;
     if interactive {
         let refresh = token
             .refresh_token
@@ -333,8 +347,9 @@ pub async fn login(http: &Client, id: &str, interactive: bool) -> Result<Option<
     Ok(Some(account))
 }
 
-#[derive(Clone, Copy)]
-enum Step {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    Browser,
     Microsoft,
     Refresh,
     Xbox,
@@ -345,9 +360,34 @@ enum Step {
 }
 
 impl Step {
+    pub fn status(self) -> (u8, &'static str) {
+        match self {
+            Self::Browser => (1, "Завершите вход в браузере Microsoft"),
+            Self::Microsoft => (1, "Подтверждаем вход Microsoft"),
+            Self::Refresh => (1, "Обновляем сессию Microsoft"),
+            Self::Xbox => (2, "Подключаемся к Xbox Live"),
+            Self::Xsts => (3, "Получаем разрешение Xbox XSTS"),
+            Self::Minecraft => (4, "Подключаемся к Minecraft Services"),
+            Self::License => (5, "Проверяем право на Java Edition"),
+            Self::Profile => (6, "Загружаем профиль Minecraft"),
+        }
+    }
+
+    pub fn failure_notice(self) -> &'static str {
+        match self {
+            Self::Browser | Self::Microsoft => "Не удалось завершить вход Microsoft",
+            Self::Refresh => "Не удалось обновить сессию Microsoft",
+            Self::Xbox => "Не удалось подключиться к Xbox Live",
+            Self::Xsts => "Не удалось получить разрешение Xbox XSTS",
+            Self::Minecraft => "Не удалось войти в Minecraft Services",
+            Self::License => "Право на Java Edition не подтверждено",
+            Self::Profile => "Не удалось получить профиль Minecraft",
+        }
+    }
+
     fn label(self) -> &'static str {
         match self {
-            Self::Microsoft | Self::Refresh => "Microsoft",
+            Self::Browser | Self::Microsoft | Self::Refresh => "Microsoft",
             Self::Xbox => "Xbox Live",
             Self::Xsts => "Xbox XSTS",
             Self::Minecraft => "Minecraft Services",
@@ -378,7 +418,7 @@ impl Step {
                 _ => "Xbox XSTS отклонил вход. Проверьте профиль Xbox и настройки аккаунта",
             },
             (Self::Minecraft, StatusCode::FORBIDDEN) => {
-                "Minecraft Services отказал в доступе (403). Проверьте разрешение для App ID"
+                "Minecraft Services отказал в доступе (403). Проверьте доступ приложения по App ID. Статус заявки Mojang в этом ответе не указан."
             }
             (Self::Profile, StatusCode::NOT_FOUND) => {
                 "Создайте игровой профиль Java Edition в своём аккаунте Minecraft"
@@ -430,7 +470,13 @@ fn entitled(json: &Value) -> bool {
     })
 }
 
-async fn minecraft(http: &Client, services: &Endpoints<'_>, token: &str) -> Result<Account> {
+async fn minecraft(
+    http: &Client,
+    services: &Endpoints<'_>,
+    token: &str,
+    mut step: impl FnMut(Step),
+) -> Result<Account> {
+    step(Step::Xbox);
     let xbox = service(
         http.post(services.xbox).json(&json!({
             "Properties": {
@@ -444,6 +490,7 @@ async fn minecraft(http: &Client, services: &Endpoints<'_>, token: &str) -> Resu
         Step::Xbox,
     )
     .await?;
+    step(Step::Xsts);
     let xsts = service(
         http.post(services.xsts).json(&json!({
             "Properties": {"SandboxId": "RETAIL", "UserTokens": [field(&xbox, "/Token")?]},
@@ -456,6 +503,9 @@ async fn minecraft(http: &Client, services: &Endpoints<'_>, token: &str) -> Resu
     let user = field(&xsts, "/DisplayClaims/xui/0/uhs")?;
     let identity = format!("XBL3.0 x={user};{}", field(&xsts, "/Token")?);
     let base = services.minecraft;
+    step(Step::Minecraft);
+    // Include time spent fetching entitlements and the profile in the token's lifetime.
+    let issued = Instant::now();
     let session = service(
         http.post(format!("{base}/authentication/login_with_xbox"))
             .json(&json!({"identityToken": identity})),
@@ -463,6 +513,7 @@ async fn minecraft(http: &Client, services: &Endpoints<'_>, token: &str) -> Resu
     )
     .await?;
     let access = field(&session, "/access_token")?;
+    step(Step::License);
     let rights = service(
         http.get(format!("{base}/entitlements/mcstore"))
             .bearer_auth(access),
@@ -477,6 +528,7 @@ async fn minecraft(http: &Client, services: &Endpoints<'_>, token: &str) -> Resu
         entitled(&rights),
         "Для этого аккаунта не подтверждено право на Minecraft Java Edition"
     );
+    step(Step::Profile);
     let profile = service(
         http.get(format!("{base}/minecraft/profile"))
             .bearer_auth(access),
@@ -496,7 +548,7 @@ async fn minecraft(http: &Client, services: &Endpoints<'_>, token: &str) -> Resu
         uuid,
         xuid: xuid.into(),
         access: access.into(),
-        expires: Instant::now()
+        expires: issued
             + Duration::from_secs(session["expires_in"].as_u64().unwrap_or(3600).min(86400)),
     })
 }

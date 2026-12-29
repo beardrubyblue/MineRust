@@ -131,21 +131,30 @@ async fn detects_no_releases_and_recovers_verified_download_after_restart() {
         panic!("expected a new build")
     };
     assert!(!root.exists());
-    let progress = AtomicU64::default();
-    update
-        .stage(reply("200 OK", b"abc").await, &root, &progress)
-        .await
-        .unwrap();
-    assert_eq!(progress.load(Ordering::Relaxed), 3);
+    let progress = Progress::single_file(3);
+    assert!(progress.pause(true));
+    let mut staging_task = Box::pin(update.stage(reply("200 OK", b"abc").await, &root, &progress));
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(30), &mut staging_task)
+            .await
+            .is_err()
+    );
+    assert_eq!(progress.transfer().unwrap().received, 0);
+    assert!(!staging(&root, false).unwrap().exists());
+    assert!(progress.pause(false));
+    staging_task.await.unwrap();
+    assert_eq!(progress.transfer().unwrap().received, 3);
     assert!(matches!(inspect().await, Check::Ready(_)));
     let path = staging(&root, false).unwrap();
     for body in [&b"bad"[..], b"ab", b"abcd"] {
+        let progress = Progress::single_file(3);
         assert!(
             update
                 .stage(reply("200 OK", body).await, &root, &progress)
                 .await
                 .is_err()
         );
+        assert_eq!(progress.transfer().unwrap().received, 0);
         assert_eq!(fs::read(&path).unwrap(), b"abc");
     }
     assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);

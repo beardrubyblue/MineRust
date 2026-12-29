@@ -1,14 +1,15 @@
 //! Checking and staging are independent of authentication, installation and play.
 //! The sole exclusive operation is an explicit, non-cancellable restart.
 use super::{App, Job, Message, Page, Task};
+use crate::download::Progress;
 use crate::updates::{self, Check, Launcher, Update};
-use std::sync::{Arc, atomic::AtomicU64};
 
 #[derive(Clone, Debug)]
 pub(super) enum Action {
     Check,
     Checked(u64, Option<Check>),
     Download,
+    Pause(u64, bool),
     Downloaded(u64, bool),
     Cancel,
     Restart,
@@ -22,7 +23,7 @@ pub(super) enum State {
     Current,
     NoRelease,
     Available(Update),
-    Downloading(Update, Arc<AtomicU64>),
+    Downloading(Update, Progress),
     Failed(Update),
     Ready(Update),
     Restarting,
@@ -32,7 +33,7 @@ pub(super) enum State {
 pub(super) struct Updater {
     pub state: State,
     launcher: Option<Launcher>,
-    generation: u64,
+    pub generation: u64,
     abort: Option<iced::task::Handle>,
 }
 
@@ -110,17 +111,22 @@ impl App {
                     return Task::none();
                 };
                 let release = release.clone();
-                let bytes = Arc::new(AtomicU64::new(0));
+                let progress = Progress::single_file(release.size);
                 updater.generation += 1;
-                updater.state = State::Downloading(release.clone(), bytes.clone());
+                updater.state = State::Downloading(release.clone(), progress.clone());
                 self.journal.info("Загружаем обновление MineRust");
                 let (task, abort) = Task::perform(
-                    async move { release.download(root, &bytes).await.is_ok() },
+                    async move { release.download(root, &progress).await.is_ok() },
                     move |ok| Message::Update(Action::Downloaded(id + 1, ok)),
                 )
                 .abortable();
                 updater.abort = Some(abort);
                 return task;
+            }
+            Action::Pause(n, pause) if n == id => {
+                if let State::Downloading(_, progress) = &updater.state {
+                    progress.pause(pause);
+                }
             }
             Action::Cancel if updater.downloading() => {
                 updater.cancel();

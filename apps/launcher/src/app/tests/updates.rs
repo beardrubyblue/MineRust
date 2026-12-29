@@ -41,6 +41,20 @@ fn two_click_update_cancels_independently_and_rejects_stale_completions() {
     assert_eq!(app.update_launcher(UpdateAction::Download).units(), 0);
     assert_eq!(app.update_launcher(UpdateAction::Restart).units(), 0);
     let _ = app.job(Job::Download(Target::Play), Task::none());
+    app.progress = Progress::single_file(500);
+    let State::Downloading(_, progress) = &app.updater.state else {
+        panic!()
+    };
+    let progress = progress.clone();
+    let _ = app.update(Message::Update(UpdateAction::Pause(1, true)));
+    assert!(!progress.transfer().unwrap().paused);
+    let _ = app.update(Message::Update(UpdateAction::Pause(2, true)));
+    assert!(progress.transfer().unwrap().paused);
+    assert!(!app.progress.transfer().unwrap().paused);
+    let _ = app.update(Message::Pause(app.job_id, true));
+    let _ = app.update(Message::Update(UpdateAction::Pause(2, false)));
+    assert!(!progress.transfer().unwrap().paused);
+    assert!(app.progress.transfer().unwrap().paused);
     let _ = app.update(Message::Update(UpdateAction::Cancel));
     assert!(app.abort.is_some());
     assert!(matches!(app.updater.state, State::Available(_)));

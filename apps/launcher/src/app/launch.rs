@@ -1,4 +1,4 @@
-use super::{App, Job, Message, Target};
+use super::{App, Job, Message, Target, login::AfterLogin};
 use crate::{
     catalog::Plan,
     download::{self, Progress},
@@ -26,9 +26,9 @@ impl App {
         };
         if target != Target::Java {
             match &self.account {
-                None => return self.sign_in(true, Some(target)),
+                None => return self.sign_in(true, Some(AfterLogin::Install(target))),
                 Some(account) if account.needs_refresh() => {
-                    return self.sign_in(false, Some(target));
+                    return self.sign_in(false, Some(AfterLogin::Install(target)));
                 }
                 _ => {}
             }
@@ -90,14 +90,13 @@ impl App {
                 self.notice = Some(format!("Minecraft {} установлен", self.prefs.version));
             }
             (Some(Job::Download(Target::Play)), Ok(Some(lease))) => {
-                let plan = self.plan.clone().context("Выберите версию")?;
-                let account = self.account.clone().context("Войдите в Microsoft")?;
-                let prefs = self.prefs.clone();
-                let launch =
-                    self.start(
-                        lease,
-                        async move { game::start(&plan, &prefs, &account).await },
-                    );
+                let account = self.account.as_ref().context("Войдите в Microsoft")?;
+                let launch = if account.needs_refresh() {
+                    self.journal.info("Обновляем сессию перед запуском игры");
+                    self.sign_in(false, Some(AfterLogin::Launch(lease)))
+                } else {
+                    self.launch_verified(lease)?
+                };
                 return Ok(Task::batch([launch, self.scan_library()]));
             }
             _ => {
@@ -106,6 +105,16 @@ impl App {
             }
         }
         Ok(self.scan_library())
+    }
+
+    pub(super) fn launch_verified(&mut self, lease: Arc<Lease>) -> Result<Task<Message>> {
+        let plan = self.plan.clone().context("Выберите версию")?;
+        let account = self.account.clone().context("Войдите в Microsoft")?;
+        let prefs = self.prefs.clone();
+        Ok(self.start(
+            lease,
+            async move { game::start(&plan, &prefs, &account).await },
+        ))
     }
 
     // One non-cancellable task owns both the child and the lease. Never pass a

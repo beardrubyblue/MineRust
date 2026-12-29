@@ -195,6 +195,50 @@ fn command(plan: &Plan, prefs: &Settings, account: &Account, natives: &Path) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    #[ignore = "Checks JVM arguments against Mojang manifests without starting Minecraft"]
+    async fn official_release_arguments_are_complete_for_java_21_and_17() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("Мои игры");
+        let http = crate::download::client().unwrap();
+        let releases = crate::catalog::releases(&http).await.unwrap();
+        let account = Account::fixture();
+        for (id, major) in [("1.21.1", 21), ("1.20.1", 17)] {
+            let release = releases.iter().find(|r| r.id == id).unwrap();
+            let plan = crate::catalog::prepare(&http, &root, release, "")
+                .await
+                .unwrap();
+            let prefs = Settings {
+                version: id.into(),
+                client_id: "test-client".into(),
+                ..Default::default()
+            };
+            let natives = plan.game_dir.parent().unwrap().join("natives");
+            let process = command(&plan, &prefs, &account, &natives).unwrap();
+            let cmd = process.as_std();
+            assert_eq!(plan.version.java_version.major_version, major);
+            assert_eq!(cmd.get_current_dir(), Some(plan.game_dir.as_path()));
+            let args = cmd
+                .get_args()
+                .map(|s| s.to_str().unwrap())
+                .collect::<Vec<_>>();
+            assert!(args.contains(&plan.version.main_class.as_str()));
+            assert!(args.contains(&"-Xmx4G") && !args.contains(&"--demo"));
+            assert!(!args.iter().any(|a| a.contains("${")));
+            let value = |arg: &str| args.windows(2).find(|p| p[0] == arg).unwrap()[1];
+            assert_eq!(value("--version"), id);
+            assert_eq!(value("--gameDir"), plan.game_dir.to_str().unwrap());
+            assert_eq!(value("--assetsDir"), plan.assets_dir.to_str().unwrap());
+            assert_eq!(value("--accessToken"), account.access);
+            assert_eq!(value("--uuid"), account.uuid);
+            assert_eq!(value("--username"), account.name);
+            assert_eq!(
+                std::env::split_paths(value("-cp")).collect::<Vec<_>>(),
+                plan.classpath
+            );
+        }
+        assert!(!root.exists());
+    }
     #[test]
     fn validates_java_without_echoing_its_output() {
         let value = |v, bits| {

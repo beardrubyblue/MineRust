@@ -201,7 +201,20 @@ async fn mock_minecraft(http: &Client, url: &str, token: &str) -> Result<Account
         xsts: &format!("{url}/xsts"),
         minecraft: url,
     };
-    minecraft(http, &services, token).await
+    let mut steps = Vec::new();
+    let result = minecraft(http, &services, token, |step| steps.push(step)).await;
+    let expected = [
+        Step::Xbox,
+        Step::Xsts,
+        Step::Minecraft,
+        Step::License,
+        Step::Profile,
+    ];
+    assert!(expected.starts_with(&steps));
+    if result.is_ok() {
+        assert_eq!(steps, expected)
+    }
+    result
 }
 
 #[tokio::test]

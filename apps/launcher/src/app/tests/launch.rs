@@ -13,6 +13,95 @@ fn sample(root: &std::path::Path) -> App {
     app
 }
 
+fn finishing_download(root: &std::path::Path) -> App {
+    let mut app = sample(root);
+    app.prefs.client_id = "00000000-0000-4000-8000-000000000001".into();
+    app.account = Some(Arc::new(Account::expiring_fixture()));
+    let lease = Arc::new(Lease::install(root, ID).unwrap());
+    let _ = app.job(Job::Download(Target::Play), Task::none());
+    // Drop the task without running a real account operation.
+    let _ = app.update(Message::Installed(app.job_id, Ok(Some(lease))));
+    assert_eq!(app.job, Some(Job::Restore));
+    assert!(Lease::install(root, ID).is_err());
+    app
+}
+
+#[test]
+fn expired_session_refreshes_once_and_continues_directly_to_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = finishing_download(dir.path());
+    let id = app.job_id;
+    let login = Message::SignedIn(id, Ok(Some(Arc::new(Account::fixture()))));
+    let launch = app.update(login.clone());
+    assert_eq!(app.job, Some(Job::Starting));
+    assert_eq!(app.update(login).units(), 0);
+    assert!(Lease::install(dir.path(), ID).is_err());
+    drop(launch);
+    assert!(Lease::install(dir.path(), ID).is_ok());
+}
+
+#[test]
+fn cancelled_login_or_invalid_session_never_leaks_a_lock_or_starts_the_game() {
+    let mut other = Account::fixture();
+    other.uuid = "different-user".into();
+    for reply in [
+        Ok(None),
+        Err("Ошибка обновления".into()),
+        Ok(Some(Arc::new(other))),
+        Ok(Some(Arc::new(Account::expiring_fixture()))),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = finishing_download(dir.path());
+        assert_eq!(app.update(Message::SignedIn(app.job_id, reply)).units(), 0);
+        assert!(app.job.is_none() && app.error.is_some());
+        assert!(Lease::install(dir.path(), ID).is_ok());
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = finishing_download(dir.path());
+    let old = app.job_id;
+    let _ = app.update(Message::Cancel);
+    let _ = app.update(Message::LoginStep(old, auth::Step::Profile));
+    let _ = app.update(Message::SignedIn(
+        old,
+        Ok(Some(Arc::new(Account::fixture()))),
+    ));
+    assert!(app.job.is_none());
+    assert!(Lease::install(dir.path(), ID).is_ok());
+    assert_eq!(app.login.step, auth::Step::Refresh);
+}
+
+#[test]
+fn missing_saved_session_cannot_switch_the_player_during_automatic_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = sample(dir.path());
+    app.prefs.client_id = "00000000-0000-4000-8000-000000000001".into();
+    app.account = Some(Arc::new(Account::expiring_fixture()));
+    let _ = app.update(Message::Play);
+    assert_eq!(app.job, Some(Job::Restore));
+    let _ = app.update(Message::SignedIn(app.job_id, Ok(None)));
+    assert_eq!(app.job, Some(Job::Login));
+    let mut other = Account::fixture();
+    other.uuid = "another-profile".into();
+    let _ = app.update(Message::SignedIn(app.job_id, Ok(Some(Arc::new(other)))));
+    assert!(app.job.is_none() && app.error.as_deref().unwrap().contains("Профиль"));
+}
+
+#[test]
+fn service_failure_reports_its_stage_and_allows_explicit_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = finishing_download(dir.path());
+    let _ = app.update(Message::LoginStep(app.job_id, auth::Step::Minecraft));
+    let _ = app.update(Message::SignedIn(app.job_id, Err("HTTP 403".into())));
+    assert!(app.error.as_deref().unwrap().contains("шаг 4 из 6"));
+    assert!(app.journal.report().contains("Minecraft Services"));
+    assert!(!app.journal.report().contains("test-access-marker"));
+    assert!(matches!(
+        click_label(&app, Size::new(840., 540.), "Войти заново").as_slice(),
+        [Message::Login]
+    ));
+    assert!(app.account.is_none());
+}
+
 async fn drive(app: &mut App, job: Task<Message>) {
     let mut tasks = vec![job];
     while let Some(task) = tasks.pop() {

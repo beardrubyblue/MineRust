@@ -3,6 +3,7 @@ mod icons;
 mod journal;
 mod library;
 mod settings;
+mod transfer;
 mod updates;
 
 use super::{App, Job, Message, Page, Target, versions};
@@ -198,7 +199,7 @@ impl App {
                 }
                 style
             })
-            .on_press_maybe((self.job.is_none() && !active).then_some(Message::Go(page)));
+            .on_press_maybe((self.can_browse() && !active).then_some(Message::Go(page)));
         column![
             space().height(11),
             tab,
@@ -291,11 +292,20 @@ impl App {
     }
 
     fn footer(&self) -> Ui<'_> {
+        if let Some(Job::Download(target)) = self.job
+            && let Some(info) = self.progress.transfer()
+            && info.files > 0
+        {
+            return self.download_footer(target, info);
+        }
         let mut progress = 0.;
         let (color, status) = match self.job {
             Some(Job::Restarting) => (GOLD, "Устанавливаем обновление MineRust…".into()),
-            Some(Job::Login) => (GOLD, "Завершите вход в браузере Microsoft".into()),
-            Some(Job::Restore) => (GOLD, "Проверяем сессию Microsoft…".into()),
+            Some(Job::Login | Job::Restore) => {
+                let (step, label) = self.login.step.status();
+                progress = f32::from(step - 1) / 6.;
+                (GOLD, format!("Вход   {step} / 6    ·    {label}…"))
+            }
             Some(Job::Starting) => (GOLD, format!("Запуск Minecraft {}…", self.prefs.version)),
             Some(Job::Game) => (
                 OK,
@@ -362,7 +372,9 @@ impl App {
             action("Отменить", Message::Cancel, false)
         } else if self.error.is_some() && self.job.is_none() && !self.journal_open {
             let mut buttons = row![].spacing(8).align_y(Center);
-            if (self.plan.is_none() || self.catalog_warning.is_some())
+            if self.login.failed {
+                buttons = buttons.push(action("Войти заново", Message::Login, false));
+            } else if (self.plan.is_none() || self.catalog_warning.is_some())
                 && !self.loading
                 && (self.page == Page::Home || (self.page == Page::Library && self.plan.is_some()))
             {

@@ -360,6 +360,52 @@ async fn repeated_disconnects_stop_after_three_attempts_and_leave_the_cache_inta
 }
 
 #[tokio::test]
+async fn pause_between_body_chunks_resumes_without_a_second_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let files = [sample(root, "client.jar")];
+    let progress = Progress::default();
+    let queue = scan(root, &files, &progress).await.unwrap();
+    let http = mock_client();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (send_tail, proceed) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut headers = Vec::new();
+        while !headers.windows(4).any(|s| s == b"\r\n\r\n") {
+            assert!(headers.len() < 8192 && socket.read_buf(&mut headers).await.unwrap() > 0);
+        }
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\na")
+            .await
+            .unwrap();
+        proceed.await.unwrap();
+        socket.write_all(b"bc").await.unwrap();
+    });
+    let mut job = Box::pin(transfer(root, queue, &progress, |_| http.get(&url)));
+    tokio::select! {
+        result = &mut job => panic!("Unexpected completion before pause: {result:?}"),
+        result = timeout(Duration::from_secs(5), async {
+            while !progress.transfer().is_some_and(|p|p.received==1) {
+                sleep(Duration::from_millis(5)).await;
+            }
+        }) => result.unwrap(),
+    }
+    assert!(progress.pause(true));
+    send_tail.send(()).unwrap();
+    server.await.unwrap();
+    assert!(timeout(Duration::from_millis(100), &mut job).await.is_err());
+    assert_eq!(progress.transfer().unwrap().received, 1);
+    assert!(!files[0].path.exists());
+    assert!(progress.pause(false));
+    timeout(Duration::from_secs(5), job).await.unwrap().unwrap();
+    assert_eq!(progress.snapshot(), Stage::Ready);
+    assert_eq!(fs::read(&files[0].path).await.unwrap(), b"abc");
+    assert_eq!(std::fs::read_dir(root).unwrap().count(), 1);
+}
+
+#[tokio::test]
 async fn cancellation_rolls_back_partial_bytes_and_preserves_the_old_file() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -381,6 +427,7 @@ async fn cancellation_rolls_back_partial_bytes_and_preserves_the_old_file() {
                 while !matches!(progress.snapshot(), Stage::Downloading { received:2, bytes:3, finished:0, .. }) {
                     sleep(Duration::from_millis(5)).await;
                 }
+                assert!(progress.pause(true));
             }) => result.unwrap(),
         }
     }

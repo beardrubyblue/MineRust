@@ -5,7 +5,10 @@ pub use install::Launcher;
 #[cfg(test)]
 pub(crate) mod tests;
 
-use crate::storage::{folder, regular};
+use crate::{
+    download::Progress,
+    storage::{folder, regular},
+};
 use anyhow::{Context, Result, ensure};
 use reqwest::{Client, Response, StatusCode, Url, header};
 use semver::Version;
@@ -13,7 +16,6 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tempfile::NamedTempFile;
 
@@ -211,13 +213,14 @@ impl Update {
         Ok(file)
     }
 
-    pub async fn download(&self, root: PathBuf, received: &AtomicU64) -> Result<()> {
+    pub async fn download(&self, root: PathBuf, progress: &Progress) -> Result<()> {
         let http = client()?;
-        let mut response = http
-            .get(format!("{API}/assets/{}", self.id))
-            .header(header::ACCEPT, "application/octet-stream")
-            .timeout(Duration::from_secs(120))
-            .send()
+        let mut response = progress
+            .gated(
+                http.get(format!("{API}/assets/{}", self.id))
+                    .header(header::ACCEPT, "application/octet-stream")
+                    .send(),
+            )
             .await?;
         if response.status() == StatusCode::FOUND {
             let location = response
@@ -225,16 +228,12 @@ impl Update {
                 .get(header::LOCATION)
                 .context("Нет ссылки")?
                 .to_str()?;
-            response = http
-                .get(redirect(location)?)
-                .timeout(Duration::from_secs(120))
-                .send()
-                .await?;
+            response = progress.gated(http.get(redirect(location)?).send()).await?;
         }
-        self.stage(response, &root, received).await
+        self.stage(response, &root, progress).await
     }
 
-    async fn stage(&self, mut response: Response, root: &Path, received: &AtomicU64) -> Result<()> {
+    async fn stage(&self, mut response: Response, root: &Path, progress: &Progress) -> Result<()> {
         use tokio::io::AsyncWriteExt;
         ensure!(response.status() == StatusCode::OK, "Сборка недоступна");
         if let Some(size) = response.content_length() {
@@ -245,12 +244,23 @@ impl Update {
         let mut file = tokio::fs::File::from_std(file);
         let mut hash = Sha256::new();
         let mut size = 0;
-        while let Some(chunk) = response.chunk().await? {
+        let mut attempt = progress.attempt();
+        // Keep a network budget independent of deliberate user pauses.
+        let mut remaining = Duration::from_secs(120);
+        while let Some(chunk) = progress
+            .gated(async {
+                let start = std::time::Instant::now();
+                let result = tokio::time::timeout(remaining, response.chunk()).await;
+                remaining = remaining.saturating_sub(start.elapsed());
+                result
+            })
+            .await??
+        {
             size += chunk.len() as u64;
             ensure!(size <= self.size, "Сборка больше заявленного размера");
             file.write_all(&chunk).await?;
             hash.update(&chunk);
-            received.store(size, Ordering::Relaxed);
+            attempt.record(chunk.len() as u64);
         }
         ensure!(
             size == self.size && hash.finalize()[..] == self.sha256,
@@ -260,6 +270,7 @@ impl Update {
         file.sync_all().await?;
         drop(file);
         temp.persist(dest)?;
+        attempt.finish();
         Ok(())
     }
 }

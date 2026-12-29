@@ -1,6 +1,6 @@
 //! Verified Mojang downloads. No path or host supplied by a manifest is trusted implicitly.
 mod progress;
-pub use progress::{Progress, Stage};
+pub use progress::{Progress, Stage, Transfer};
 
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::{StreamExt, TryStreamExt, stream};
@@ -371,14 +371,14 @@ impl File {
         let mut attempt = progress.attempt();
         let (temp, path) = tempfile::NamedTempFile::new_in(dir)?.into_parts();
         let mut out = fs::File::from_std(temp);
-        let mut res = request.send().await?.error_for_status()?;
+        let mut res = progress.gated(request.send()).await?.error_for_status()?;
         ensure!(
             res.status().is_success(),
             "Источник вернул неожиданный статус"
         );
         let mut hash = Sha1::new();
         let mut size = 0;
-        while let Some(chunk) = res.chunk().await? {
+        while let Some(chunk) = progress.gated(res.chunk()).await? {
             size += chunk.len() as u64;
             ensure!(size <= src.size, "Размер файла больше ожидаемого");
             hash.update(&chunk);
@@ -437,6 +437,7 @@ async fn transfer_files(
     stream::iter(pending.into_iter().map(Ok::<_, anyhow::Error>))
         .try_for_each_concurrent(PARALLEL, |entry| async move {
             for attempt in 0..=2 {
+                progress.wait_until_running().await;
                 let query = request(entry.url.clone());
                 match entry.file.fetch(query, base, progress).await {
                     Ok(()) => break,
@@ -485,13 +486,13 @@ async fn transfer_in_order(
             .into_iter()
             .partition(|p| p.index < runtime_count);
         transfer_files(&base, java, progress, &request).await?;
-        let completed = progress.snapshot();
-        progress.validating_java();
+        let completed = progress.begin_java_probe().await;
         validate.await?;
         progress.set(completed);
         client
     };
     transfer_files(&base, pending, progress, &request).await?;
+    progress.wait_until_running().await;
     progress.set(Stage::Ready);
     Ok(())
 }

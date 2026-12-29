@@ -95,6 +95,51 @@ fn bytes_drive_progress_until_the_last_file_has_been_verified() {
     assert_eq!(view::install_status(job, download::Stage::Ready).0, 1.);
 }
 
+#[tokio::test]
+async fn background_download_keeps_controls_across_tabs_but_locks_the_installation() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = App::new(dir.path().into(), download::client().unwrap());
+    app.loading = false;
+    app.progress = Progress::single_file(100);
+    let _ = app.job(Job::Download(Target::Play), Task::none());
+    let id = app.job_id;
+    let click = |app: &mut App, label: &str| {
+        let [message] = click_label(app, Size::new(840., 540.), label)
+            .try_into()
+            .unwrap();
+        app.update(message)
+    };
+    let _ = app.update(Message::Pause(id + 1, true));
+    assert!(!app.progress.transfer().unwrap().paused);
+    let _ = click(&mut app, "Пауза");
+    let scan = click(&mut app, "Версии");
+    run_task(&mut app, scan).await;
+    assert_eq!(app.page, Page::Library);
+    assert!(app.progress.transfer().unwrap().paused);
+    let _ = click(&mut app, "Продолжить");
+    assert!(!app.progress.transfer().unwrap().paused);
+    let _ = click(&mut app, "Настройки");
+    assert_eq!(app.page, Page::Settings);
+    let prefs = app.prefs.clone();
+    for msg in [
+        Message::Memory(9),
+        Message::Save(false),
+        Message::Login,
+        Message::Play,
+        Message::ToggleVersions,
+        Message::Select(example_releases()[0].clone()),
+    ] {
+        assert_eq!(app.update(msg).units(), 0);
+    }
+    assert!(app.picker.is_none() && app.draft == prefs && app.prefs == prefs);
+    assert_eq!(app.job_id, id);
+    let _ = click(&mut app, "Пауза");
+    let _ = click(&mut app, "Отменить");
+    assert!(app.job.is_none());
+    let _ = app.update(Message::Installed(id, Ok(None)));
+    assert!(app.job.is_none() && app.error.is_none());
+}
+
 // Exercise the actual widget layout and event handler without opening a desktop window.
 fn click_label(app: &App, size: Size, label: &str) -> Vec<Message> {
     struct FindLabel<'a>(&'a str, Option<Rectangle>);

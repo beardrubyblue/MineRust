@@ -54,12 +54,28 @@ async fn render_previews() {
     snapshot(&app, "home");
     render(&app, &destination, "small", 840, 540);
     {
+        let _ = app.job(Job::Login, Task::none());
+        app.login.step = auth::Step::Minecraft;
+        render(&app, &destination, "sign-in", 840, 540);
+        let _ = app.job(Job::Download(Target::Play), Task::none());
+        app.progress = Progress::preview(642_500_000, 1_019_000_000, 2351, 4349, 8_800_000);
+        render(&app, &destination, "download", 840, 540);
+        app.progress.pause(true);
+        app.page = Page::Library;
+        render(&app, &destination, "paused", 840, 540);
+        app.abort = None;
+        app.job = None;
+        app.page = Page::Home;
+        app.progress = Progress::default();
+    }
+    {
         use crate::app::updater::State;
         let release = crate::updates::tests::update(&[0; 100]);
         app.updater.state = State::Available(release.clone());
         snapshot(&app, "update");
         render(&app, &destination, "update-small", 840, 540);
-        app.updater.state = State::Downloading(release.clone(), Arc::new(63.into()));
+        app.updater.state =
+            State::Downloading(release.clone(), Progress::preview(63, 100, 0, 1, 7));
         render(&app, &destination, "updating", 840, 540);
         app.updater.state = State::Ready(release);
         render(&app, &destination, "restart", 840, 540);

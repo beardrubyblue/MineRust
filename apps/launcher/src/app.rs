@@ -1,5 +1,6 @@
 mod launch;
 mod library;
+mod login;
 #[cfg(test)]
 mod tests;
 mod updater;
@@ -78,7 +79,8 @@ enum Message {
     CloseRequested(window::Id),
     Link(&'static str),
     Login,
-    SignedIn(u64, Option<Target>, Response<Option<Arc<Account>>>),
+    LoginStep(u64, auth::Step),
+    SignedIn(u64, Response<Option<Arc<Account>>>),
     Logout,
     Play,
     Inspect,
@@ -86,6 +88,7 @@ enum Message {
     Inspected(u64, Response<download::Estimate>),
     InstallJava,
     Progress,
+    Pause(u64, bool),
     Cancel,
     Installed(u64, Result<Option<Arc<Lease>>, Arc<anyhow::Error>>),
     Spawned(u64),
@@ -99,6 +102,7 @@ struct App {
     settings_warning: Option<&'static str>,
     draft: Settings,
     account: Option<Arc<Account>>,
+    login: login::Login,
     releases: Vec<Release>,
     catalog_warning: Option<String>,
     fallback: Option<Arc<Plan>>,
@@ -172,6 +176,7 @@ impl App {
             prefs: prefs.clone(),
             draft: prefs,
             account: None,
+            login: login::Login::default(),
             releases,
             catalog_warning: None,
             fallback: None,
@@ -289,39 +294,6 @@ impl App {
         task
     }
 
-    fn sign_in(&mut self, interactive: bool, after: Option<Target>) -> Task<Message> {
-        if self.prefs.client_id.is_empty() {
-            self.draft = self.prefs.clone();
-            self.page = Page::Account;
-            self.notice = None;
-            self.error = None;
-            return Task::none();
-        }
-        let http = self.http.clone();
-        let client_id = self.prefs.client_id.clone();
-        let id = self.job_id + 1;
-        if interactive {
-            self.journal.info("Ожидаем вход в браузере Microsoft");
-        }
-        self.job(
-            if interactive {
-                Job::Login
-            } else {
-                Job::Restore
-            },
-            Task::perform(
-                async move {
-                    report(
-                        auth::login(&http, &client_id, interactive)
-                            .await
-                            .map(|a| a.map(Arc::new)),
-                    )
-                },
-                move |r| Message::SignedIn(id, after, r),
-            ),
-        )
-    }
-
     fn inspect(&mut self, version: &str) -> Result<Task<Message>> {
         let plan = self.plan.clone().filter(|p| p.version.id == version);
         let release = self
@@ -375,8 +347,15 @@ impl App {
         };
         if self.error.is_none() {
             self.launch_error = None;
+            self.login.failed = false;
         }
         task
+    }
+
+    fn can_browse(&self) -> bool {
+        self.job.is_none()
+            || (matches!(self.job, Some(Job::Download(_)))
+                && (self.page != Page::Settings || self.draft == self.prefs))
     }
 
     fn handle(&mut self, message: Message) -> Result<Task<Message>> {
@@ -387,9 +366,15 @@ impl App {
             return Ok(Task::none());
         }
         if self.job.is_some()
+            && !(self.can_browse()
+                && matches!(
+                    message,
+                    Message::Go(Page::Home | Page::Library | Page::Settings)
+                ))
             && !matches!(
                 &message,
                 Message::Cancel
+                    | Message::Pause(..)
                     | Message::CloseRequested(_)
                     | Message::ToggleJournal
                     | Message::CopyJournal
@@ -397,6 +382,7 @@ impl App {
                     | Message::Spawned(_)
                     | Message::Library(library::Action::Scanned(..) | library::Action::Removed(..))
                     | Message::Progress
+                    | Message::LoginStep(..)
                     | Message::SignedIn(..)
                     | Message::Inspected(..)
                     | Message::Installed(..)
@@ -417,6 +403,7 @@ impl App {
                 // Invalidate queued login or download completions before the
                 // window manager receives the close command.
                 self.updater.cancel();
+                self.login.after = None;
                 if let Some(handle) = self.abort.take() {
                     handle.abort();
                     self.job_id += 1;
@@ -612,26 +599,16 @@ impl App {
                 self.notice = Some("Выполнен выход из аккаунта".into());
                 self.page = Page::Home;
             }
-            Message::SignedIn(id, after, result)
+            Message::LoginStep(id, step)
                 if id == self.job_id && matches!(self.job, Some(Job::Login | Job::Restore)) =>
             {
-                self.abort = None;
-                self.job = None;
-                self.account = None;
-                match &result {
-                    Ok(Some(_)) => self.journal.success("Профиль и право на игру подтверждены"),
-                    Ok(None) => (),
-                    Err(_) => self
-                        .journal
-                        .error("Не удалось подтвердить вход и право на игру"),
-                }
-                self.account = result.map_err(anyhow::Error::msg)?;
-                if let Some(target) = after {
-                    if self.account.is_some() {
-                        return Ok(self.install(target));
-                    }
-                    return Ok(self.sign_in(true, after));
-                }
+                self.login.step = step;
+                self.journal.info(step.status().1);
+            }
+            Message::SignedIn(id, result)
+                if id == self.job_id && matches!(self.job, Some(Job::Login | Job::Restore)) =>
+            {
+                return self.finish_login(result);
             }
             Message::Play => return Ok(self.install(Target::Play)),
             Message::InstallVersion => return Ok(self.install(Target::Install)),
@@ -677,11 +654,23 @@ impl App {
                 });
             }
             Message::InstallJava => return Ok(self.install(Target::Java)),
+            Message::Pause(id, paused)
+                if id == self.job_id && matches!(self.job, Some(Job::Download(_))) =>
+            {
+                if self.progress.pause(paused) {
+                    self.journal.info(if paused {
+                        "Загрузка приостановлена"
+                    } else {
+                        "Загрузка продолжена"
+                    });
+                }
+            }
             Message::Cancel => {
                 if let Some(abort) = self.abort.take() {
                     abort.abort();
                     self.job_id += 1;
                     let previous = self.job.take();
+                    self.login.after = None;
                     self.journal.info("Операция отменена");
                     self.library.checking = None;
                     self.notice = Some(

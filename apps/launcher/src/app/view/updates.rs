@@ -2,7 +2,6 @@ use super::*;
 use crate::app::updater::{Action, State};
 use crate::updates::{CURRENT, SUPPORTED};
 use iced::widget::column;
-use std::sync::atomic::Ordering;
 
 fn control_button(label: &'static str, action: Action, bright: bool, enabled: bool) -> Ui<'static> {
     button(text(label).size(14).font(BOLD))
@@ -50,22 +49,46 @@ impl App {
                 .push(version(update.version.to_string()))
                 .push(control_button("Обновить", Action::Download, true, true))
                 .into(),
-            State::Downloading(update, received) => {
-                let fraction =
-                    (received.load(Ordering::Relaxed) as f32 / update.size as f32).min(1.);
+            State::Downloading(update, monitor) => {
+                let Some(info) = monitor.transfer() else {
+                    return current.into();
+                };
+                let fraction = info.fraction();
                 let progress = progress_bar(0.0..=1., fraction)
                     .girth(5)
-                    .length(142)
+                    .length(175)
                     .style(|_| progress_bar::Style {
                         background: LINE.into(),
                         bar: GOLD.into(),
                         border: Border::default().rounded(4.),
                     });
-                let caption = if fraction == 1. {
+                let percent = (fraction * 100.) as u32;
+                let caption = if info.paused {
+                    format!("Пауза   {percent}%")
+                } else if info.received >= info.bytes {
                     "Проверка SHA-256".into()
+                } else if let (Some(rate), Some(eta)) = (info.speed, info.eta()) {
+                    format!(
+                        "{percent}% · {}/с · ≈ {}",
+                        format_size(rate),
+                        transfer::time_left(eta)
+                    )
                 } else {
-                    format!("Загрузка   {}%", (100. * fraction) as u32)
+                    format!("Загрузка   {percent}%")
                 };
+                let pause = hint(
+                    button(icon(if info.paused { RESUME } else { PAUSE }, 17.))
+                        .padding(8)
+                        .style(ghost)
+                        .on_press_maybe((info.paused || info.received < info.bytes).then_some(
+                            Message::Update(Action::Pause(self.updater.generation, !info.paused)),
+                        )),
+                    if info.paused {
+                        "Продолжить загрузку"
+                    } else {
+                        "Приостановить загрузку"
+                    },
+                );
                 let cancel = hint(
                     button(icon(CLOSE, 17.))
                         .padding(8)
@@ -75,6 +98,7 @@ impl App {
                 );
                 row.push(version(update.version.to_string()))
                     .push(column![text(caption).size(13).font(MED), progress].spacing(5))
+                    .push(pause)
                     .push(cancel)
                     .into()
             }

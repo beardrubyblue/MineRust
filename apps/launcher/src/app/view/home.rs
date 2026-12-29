@@ -215,7 +215,7 @@ impl App {
         button(row![icon(symbol, 23.), details].spacing(13).align_y(Center))
             .style(ghost)
             .padding([10, 14])
-            .on_press_maybe(self.job.is_none().then_some(Message::Go(Page::Settings)))
+            .on_press_maybe(self.can_browse().then_some(Message::Go(Page::Settings)))
             .into()
     }
 
