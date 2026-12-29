@@ -402,7 +402,7 @@ fn service_failure_reports_its_stage_and_allows_explicit_retry() {
     assert!(app.account.is_none());
 }
 
-async fn drive(app: &mut App, job: Task<Message>) {
+pub(super) async fn drive(app: &mut App, job: Task<Message>) {
     let mut tasks = vec![job];
     while let Some(task) = tasks.pop() {
         let Some(mut actions) = task::into_stream(task) else {
@@ -455,6 +455,76 @@ async fn bad_custom_java_stops_before_client_download_and_releases_the_lease() {
         click_label(&app, Size::new(840., 540.), "К настройкам").as_slice(),
         [Message::Section(Section::Java)]
     ));
+}
+
+#[test]
+fn install_issues_are_actionable_without_recording_the_error_chain() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = sample(temp.path());
+    for (problem, expected) in [
+        (download::Problem::Http(429), "HTTP 429"),
+        (download::Problem::Checksum, "контрольная сумма"),
+        (
+            download::Problem::Space {
+                required: 4096,
+                free: 1024,
+            },
+            "3,0 КиБ",
+        ),
+        (download::Problem::Busy, "Файл занят"),
+    ] {
+        let error = anyhow::Error::new(problem).context("private-file --accessToken");
+        app.install_failed(&error, "Ошибка установки");
+        let message = app.error.as_deref().unwrap();
+        assert!(message.contains(expected));
+        assert!(!message.contains("private-file"));
+        assert!(app.journal.report().contains(expected));
+    }
+    let log = std::fs::read_to_string(app.journal.file().unwrap()).unwrap();
+    assert!(!log.contains("private-file") && !log.contains("--accessToken"));
+}
+
+#[tokio::test]
+async fn journal_copies_whitelisted_diagnostics_and_refreshes_disk_usage() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("private-path");
+    let world = root.join("versions/1.21.1/game/saves/private-name");
+    std::fs::create_dir_all(&world).unwrap();
+    std::fs::write(world.join("level.dat"), [0; 31]).unwrap();
+    let mut app = sample(&root);
+    app.prefs.client_id = "private-client".into();
+    app.prefs.set_java(21, "private-java".into());
+    app.error = Some("private-error --accessToken".into());
+    std::fs::write(app.journal.file().unwrap(), b"private-raw-log").unwrap();
+    app.journal.info("Проверка файлов");
+    let measure = app.update(Message::ToggleJournal);
+    assert!(app.journal_open && app.measuring);
+    drive(&mut app, measure).await;
+    assert!(app.usage.is_some() && !app.measuring);
+    let report = app.diagnostic_report();
+    for expected in [
+        env!("CARGO_PKG_VERSION"),
+        "Minecraft 1.21.1",
+        "Java 21",
+        "Миры 31 Б",
+        "Проверка файлов",
+    ] {
+        assert!(report.contains(expected), "{expected}");
+    }
+    for forbidden in [
+        "private-",
+        "test-access-marker",
+        "--accessToken",
+        "level.dat",
+    ] {
+        assert!(!report.contains(forbidden));
+    }
+    let _ = app.update(Message::ToggleJournal);
+    std::fs::write(world.join("level.dat"), [0; 93]).unwrap();
+    let measure = app.update(Message::ToggleJournal);
+    drive(&mut app, measure).await;
+    assert!(app.diagnostic_report().contains("Миры 93 Б"));
+    assert_eq!(std::fs::read(world.join("level.dat")).unwrap(), [0; 93]);
 }
 
 #[tokio::test]

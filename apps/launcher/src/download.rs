@@ -1,8 +1,11 @@
 //! Verified Mojang downloads. No path or host supplied by a manifest is trusted implicitly.
 mod partial;
+mod problem;
 mod progress;
+pub use problem::Problem;
 pub use progress::{Progress, Stage, Transfer};
 
+use crate::storage::disk_space;
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::{StreamExt, TryStreamExt, stream};
 use reqwest::{Client, RequestBuilder, Url};
@@ -93,7 +96,7 @@ fn verify_digest(digest: Sha1, hash: &str) -> Result<()> {
                 .iter()
                 .enumerate()
                 .all(|(i, byte)| u8::from_str_radix(&hash[i * 2..i * 2 + 2], 16) == Ok(*byte)),
-        "Не совпала контрольная сумма"
+        Problem::Checksum
     );
     Ok(())
 }
@@ -179,14 +182,13 @@ pub fn format_size(bytes: u64) -> String {
 }
 
 impl Estimate {
-    pub fn check_space(&self) -> Result<()> {
-        ensure!(
-            self.available >= self.disk_bytes,
-            "Недостаточно места. Нужно {}, свободно {}. Освободите ещё {}",
-            format_size(self.disk_bytes),
-            format_size(self.available),
-            format_size(self.disk_bytes - self.available),
-        );
+    pub fn check_space(&self) -> Result<(), Problem> {
+        if self.available < self.disk_bytes {
+            return Err(Problem::Space {
+                required: self.disk_bytes,
+                free: self.available,
+            });
+        }
         Ok(())
     }
 }
@@ -201,16 +203,6 @@ struct Queue<'a> {
     pending: Vec<Pending<'a>>,
     estimate: Estimate,
     saved: u64,
-}
-
-fn disk_space(root: &Path) -> Result<fs4::FsStats> {
-    // A read-only preview must work before the first installation creates the directory.
-    for dir in root.ancestors() {
-        if dir.try_exists()? {
-            return Ok(fs4::statvfs(dir)?);
-        }
-    }
-    bail!("Каталог установки недоступен")
 }
 
 fn estimate(pending: &[Pending<'_>], total: usize, available: u64, block: u64) -> Result<Estimate> {
@@ -240,6 +232,15 @@ fn estimate(pending: &[Pending<'_>], total: usize, available: u64, block: u64) -
 }
 
 async fn scan<'a>(root: &Path, files: &'a [File], progress: &Progress) -> Result<Queue<'a>> {
+    scan_files(root, files, progress, false).await
+}
+
+async fn scan_files<'a>(
+    root: &Path,
+    files: &'a [File],
+    progress: &Progress,
+    installing: bool,
+) -> Result<Queue<'a>> {
     progress.set(Stage::Checking {
         checked: 0,
         total: files.len(),
@@ -267,9 +268,13 @@ async fn scan<'a>(root: &Path, files: &'a [File], progress: &Progress) -> Result
             pending.push(entry);
         }
     }
+    let cleanup = installing && !pending.is_empty();
     let dir = root.to_path_buf();
     let (stats, parts) = tokio::task::spawn_blocking(move || {
-        Ok::<_, anyhow::Error>((disk_space(&dir)?, partial::inventory(&dir, false)?))
+        // Expired parts can be the reason an installation no longer fits.
+        // Measure the actual free space after cleanup, even if a file was locked.
+        let parts = partial::inventory(&dir, cleanup)?;
+        Ok::<_, anyhow::Error>((disk_space(&dir)?, parts))
     })
     .await?
     .context("Не удалось проверить диск и кэш загрузок")?;
@@ -280,7 +285,14 @@ async fn scan<'a>(root: &Path, files: &'a [File], progress: &Progress) -> Result
         stats.allocation_granularity(),
     )?;
     // Reserve room for a full replacement if the server doesn't honor Range.
-    let saved = pending.iter().map(|p| partial::saved(&parts, p.file)).sum();
+    let mut saved = 0;
+    if let Some(base) = base
+        && !parts.is_empty()
+    {
+        for item in &pending {
+            saved += partial::saved(base, &parts, item.file).await?;
+        }
+    }
     estimate.bytes -= saved;
     Ok(Queue {
         pending,
@@ -337,7 +349,7 @@ impl File {
             "Недопустимый путь установки"
         );
         if let Some(base) = base
-            && self.cached(base).await?
+            && self.cached(base, &self.path).await?
         {
             return Ok(None);
         }
@@ -348,21 +360,24 @@ impl File {
         }))
     }
 
-    async fn cached(&self, base: &Path) -> Result<bool> {
-        let meta = match fs::symlink_metadata(&self.path).await {
+    async fn cached(&self, base: &Path, path: &Path) -> Result<bool> {
+        let meta = match fs::symlink_metadata(path).await {
             Ok(m) => m,
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
             Err(e) => return Err(e.into()),
         };
-        ensure!(meta.is_file(), "Ожидался обычный файл");
         ensure!(
-            fs::canonicalize(&self.path).await?.starts_with(base),
+            meta.is_file() && !crate::storage::linked(&meta),
+            "Ожидался обычный файл"
+        );
+        ensure!(
+            fs::canonicalize(path).await?.starts_with(base),
             "Файл вне каталога MineRust"
         );
         if meta.len() != self.source.size {
             return Ok(false);
         }
-        let mut file = fs::File::open(&self.path).await?;
+        let mut file = fs::File::open(path).await?;
         let mut hash = Sha1::new();
         let mut buf = vec![0u8; 65536];
         loop {
@@ -411,24 +426,7 @@ fn retryable(err: &anyhow::Error) -> bool {
 }
 
 fn install_error(error: anyhow::Error) -> anyhow::Error {
-    if error
-        .downcast_ref::<std::io::Error>()
-        .is_some_and(|e| e.kind() == ErrorKind::StorageFull)
-    {
-        return anyhow::anyhow!(
-            "Место на диске закончилось. Освободите место и повторите установку"
-        );
-    }
-    if let Some(err) = error.downcast_ref::<reqwest::Error>() {
-        if let Some(status) = err.status() {
-            return anyhow::anyhow!(
-                "Сервер загрузки вернул HTTP {}. Повторите установку позже",
-                status.as_u16()
-            );
-        }
-        return anyhow::anyhow!("Загрузка прервана. Проверьте подключение и повторите установку");
-    }
-    error
+    Problem::identify(&error).map_or(error, anyhow::Error::new)
 }
 
 fn retry_delay(err: &anyhow::Error, attempt: u32) -> Option<Duration> {
@@ -485,7 +483,7 @@ async fn transfer_in_order(
         fs::create_dir_all(root).await?;
         let base = fs::canonicalize(root).await?;
         let dir = base.clone();
-        tokio::task::spawn_blocking(move || partial::inventory(&dir, true)).await??;
+        tokio::task::spawn_blocking(move || partial::prepare(&dir)).await??;
         base
     };
     progress.set(Stage::Downloading {
@@ -527,7 +525,7 @@ pub async fn install(http: &Client, root: &Path, files: &[File], progress: Progr
         progress.set(Stage::Ready);
         return Ok(());
     }
-    let queue = scan(root, files, &progress).await?;
+    let queue = scan_files(root, files, &progress, true).await?;
     transfer(root, queue, &progress, |url| http.get(url)).await
 }
 
@@ -548,7 +546,7 @@ pub async fn install_with_java(
     } else {
         Some(validate)
     };
-    let queue = scan(root, files, &progress).await?;
+    let queue = scan_files(root, files, &progress, true).await?;
     queue.estimate.check_space()?;
     if !queue.pending.is_empty() {
         checkpoint

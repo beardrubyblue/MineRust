@@ -13,6 +13,9 @@ pub enum Cause {
     Libraries,
     Version,
     Graphics,
+    Access,
+    Locked,
+    Disk,
     Memory,
     Heap,
 }
@@ -33,6 +36,27 @@ impl Cause {
         .any(|needle| s.contains(needle))
         {
             Self::Memory
+        } else if [
+            "There is not enough space on the disk",
+            "No space left on device",
+            "Недостаточно места на диске",
+            "На диске недостаточно места",
+        ]
+        .iter()
+        .any(|needle| s.contains(needle))
+        {
+            Self::Disk
+        } else if [
+            "java.nio.channels.OverlappingFileLockException",
+            "because it is being used by another process",
+            "занят другим процессом",
+        ]
+        .iter()
+        .any(|needle| s.contains(needle))
+        {
+            Self::Locked
+        } else if s.contains("java.nio.file.AccessDeniedException") {
+            Self::Access
         } else if [
             "GLFW error 65542",
             "GLFW error 65543",
@@ -70,6 +94,9 @@ impl Cause {
                 "Java не смогла выделить память. Закройте лишние программы или уменьшите лимит в настройках."
             }
             Self::Graphics => "Возможна ошибка OpenGL. Проверьте драйвер видеокарты.",
+            Self::Disk => "Не хватает места на диске. Освободите место перед повторным запуском.",
+            Self::Locked => "Файл игры занят. Закройте второй экземпляр игры и повторите запуск.",
+            Self::Access => "Игра не получила доступ к файлу. Проверьте права на папку игры.",
             Self::Version => "Игра несовместима с этой Java. Включите автоматический выбор Java.",
             Self::Libraries => {
                 "Возможна ошибка клиента или библиотек. В разделе «Версии» нажмите «Проверить файлы» и восстановите версию."
@@ -248,6 +275,13 @@ mod tests {
             ("UnsupportedClassVersionError", Cause::Version),
             ("NoClassDefFoundError", Cause::Libraries),
             ("GLFW error 65542", Cause::Graphics),
+            ("No space left on device", Cause::Disk),
+            ("Недостаточно места на диске", Cause::Disk),
+            (
+                "java.nio.channels.OverlappingFileLockException",
+                Cause::Locked,
+            ),
+            ("java.nio.file.AccessDeniedException", Cause::Access),
             ("unexpected output", Cause::Unknown),
         ] {
             let mut raw = vec![0xff; 8192 + 96 - 5];

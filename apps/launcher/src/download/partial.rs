@@ -20,10 +20,10 @@ fn directory(base: &Path) -> PathBuf {
 
 // Inspect never creates or removes anything. Cleanup is restricted to regular
 // files in our private directory whose names exactly match our staging format.
-pub(super) fn inventory(base: &Path, install: bool) -> Result<HashMap<String, u64>> {
+pub(super) fn inventory(base: &Path, cleanup: bool) -> Result<HashMap<String, u64>> {
     let dir = directory(base);
     let mut found = HashMap::new();
-    if !folder(&base.join("cache"), install)? || !folder(&dir, install)? {
+    if !folder(base, false)? || !folder(&base.join("cache"), false)? || !folder(&dir, false)? {
         return Ok(found);
     }
     for entry in std::fs::read_dir(dir)? {
@@ -48,7 +48,7 @@ pub(super) fn inventory(base: &Path, install: bool) -> Result<HashMap<String, u6
                 .modified()
                 .is_ok_and(|time| time.elapsed().is_ok_and(|age| age >= TTL))
         {
-            if install {
+            if cleanup {
                 let _ = std::fs::remove_file(entry.path());
             }
             continue;
@@ -56,6 +56,12 @@ pub(super) fn inventory(base: &Path, install: bool) -> Result<HashMap<String, u6
         found.insert(name, meta.len());
     }
     Ok(found)
+}
+
+pub(super) fn prepare(base: &Path) -> Result<()> {
+    folder(&base.join("cache"), true)?;
+    folder(&directory(base), true)?;
+    Ok(())
 }
 
 pub(super) fn name(file: &File) -> String {
@@ -67,15 +73,17 @@ pub(super) fn name(file: &File) -> String {
     format!("{:x}.part", key.finalize())
 }
 
-pub(super) fn saved(found: &HashMap<String, u64>, file: &File) -> u64 {
-    if found.is_empty() {
-        return 0;
+pub(super) async fn saved(base: &Path, found: &HashMap<String, u64>, file: &File) -> Result<u64> {
+    let key = name(file);
+    let Some(&size) = found.get(&key) else {
+        return Ok(0);
+    };
+    if size < file.source.size
+        || (size == file.source.size && file.cached(base, &directory(base).join(key)).await?)
+    {
+        return Ok(size);
     }
-    found
-        .get(&name(file))
-        .copied()
-        .filter(|n| *n < file.source.size)
-        .unwrap_or_default()
+    Ok(0)
 }
 
 fn valid_range(response: &reqwest::Response, offset: u64, size: u64) -> bool {
@@ -122,10 +130,24 @@ pub(super) async fn fetch(
     let src = &file.source;
     ensure!(hash_ok(&src.sha1), "Неверная сумма в описании файла");
     let path = directory(base).join(name(file));
-    let mut offset = regular(&path)?
-        .map(|m| m.len())
-        .filter(|n| *n < src.size)
-        .unwrap_or(0);
+    let mut offset = regular(&path)?.map_or(0, |m| m.len());
+    // A shutdown or a locked destination may leave a complete file in staging.
+    // Hash a new, independent copy before promoting it, even for a hard link.
+    if offset == src.size && offset > 0 {
+        let (writer, hash) = start(&path, offset, progress).await?;
+        drop(writer);
+        if verify_digest(hash, &src.sha1).is_ok() {
+            let mut attempt = progress.attempt();
+            attempt.reused(offset);
+            publish(&path, file).await?;
+            attempt.finish();
+            return Ok(());
+        }
+    }
+    if offset >= src.size && offset > 0 {
+        fs::remove_file(&path).await?;
+        offset = 0;
+    }
     loop {
         let mut query = request
             .try_clone()
@@ -189,12 +211,17 @@ pub(super) async fn fetch(
             }
             return Err(error);
         }
-        ensure!(
-            regular(&path)?.is_some_and(|m| m.len() == src.size),
-            "Файл загрузки изменился"
-        );
-        fs::rename(&path, &file.path).await?;
+        publish(&path, file).await?;
         attempt.finish();
         return Ok(());
     }
+}
+
+async fn publish(path: &Path, file: &File) -> Result<()> {
+    ensure!(
+        regular(path)?.is_some_and(|m| m.len() == file.source.size),
+        "Файл загрузки изменился"
+    );
+    fs::rename(path, &file.path).await?;
+    Ok(())
 }

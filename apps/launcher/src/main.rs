@@ -96,7 +96,7 @@ async fn preview(id: &str) -> Result<()> {
         download::format_size(estimate.disk_bytes),
         download::format_size(estimate.available)
     );
-    estimate.check_space()
+    estimate.check_space().map_err(Into::into)
 }
 
 async fn cli() -> ExitCode {

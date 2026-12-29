@@ -309,7 +309,11 @@ impl App {
                 (WARN, message)
             }
             _ if self.journal_open => {
-                if self.journal.file_ready {
+                if let Some(usage) = self.usage {
+                    (if usage.incomplete { WARN } else { OK }, usage.summary())
+                } else if self.measuring {
+                    (MUTED, "Проверяем размер файлов MineRust…".into())
+                } else if self.journal.file_ready {
                     (
                         OK,
                         format!(

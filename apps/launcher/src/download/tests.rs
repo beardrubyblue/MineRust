@@ -476,6 +476,58 @@ async fn cancellation_preserves_the_old_file_and_resumes_after_restart() {
 }
 
 #[tokio::test]
+async fn complete_part_after_a_crash_is_verified_and_published_without_network() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let files = [sample(root, "client.jar")];
+    let client = &files[0].path;
+    partial::prepare(root).unwrap();
+    let part = root.join("cache/partials").join(partial::name(&files[0]));
+    let original = root.join("original");
+    fs::write(&original, b"abc").await.unwrap();
+    fs::hard_link(&original, &part).await.unwrap();
+    fs::write(client, b"bad").await.unwrap();
+    let local = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", local.local_addr().unwrap());
+    let http = mock_client();
+    let progress = Progress::default();
+    let preview = inspect(root, &files, progress.clone()).await.unwrap();
+    assert_eq!((preview.bytes, preview.missing), (0, 1));
+    assert!(preview.disk_bytes >= 3 && part.is_file());
+    let queue = scan_files(root, &files, &progress, true).await.unwrap();
+    assert_eq!(fs::read(client).await.unwrap(), b"bad");
+    timeout(
+        Duration::from_secs(3),
+        transfer(root, queue, &progress, |_| http.get(&url)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(
+        timeout(Duration::from_millis(30), local.accept())
+            .await
+            .is_err()
+    );
+    assert!(!part.exists());
+    assert_eq!(fs::read(client).await.unwrap(), b"abc");
+    fs::write(client, b"new").await.unwrap();
+    assert_eq!(fs::read(original).await.unwrap(), b"abc");
+
+    fs::write(&part, b"bad").await.unwrap();
+    assert_eq!(
+        inspect(root, &files, progress.clone()).await.unwrap().bytes,
+        3
+    );
+    let (url, server) = responses(&[Raw(None, FULL)]).await;
+    let queue = scan_files(root, &files, &progress, true).await.unwrap();
+    transfer(root, queue, &progress, |_| http.get(&url))
+        .await
+        .unwrap();
+    server.await.unwrap();
+    assert_eq!(fs::read(client).await.unwrap(), b"abc");
+}
+
+#[tokio::test]
 async fn graceful_eof_without_a_length_retries_only_the_missing_tail() {
     let dir = tempfile::tempdir().unwrap();
     let files = [sample(dir.path(), "client.jar")];
@@ -509,7 +561,7 @@ async fn rejected_ranges_and_damaged_prefixes_fall_back_to_a_full_download() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let files = [sample(root, "client.jar")];
-        partial::inventory(root, true).unwrap();
+        partial::prepare(root).unwrap();
         let path = root.join("cache/partials").join(partial::name(&files[0]));
         fs::write(&path, prefix).await.unwrap();
         let progress = Progress::default();
@@ -526,11 +578,11 @@ async fn rejected_ranges_and_damaged_prefixes_fall_back_to_a_full_download() {
     }
 }
 
-#[test]
-fn inspection_preserves_stale_parts_and_install_only_cleans_managed_files() {
+#[tokio::test]
+async fn inspection_preserves_stale_parts_and_install_only_cleans_managed_files() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    partial::inventory(root, true).unwrap();
+    partial::prepare(root).unwrap();
     let cache = root.join("cache/partials");
     let part = |file| cache.join(partial::name(&sample(root, file)));
     let stale = part("old");
@@ -545,9 +597,15 @@ fn inspection_preserves_stale_parts_and_install_only_cleans_managed_files() {
         file.set_modified(std::time::SystemTime::now() - Duration::from_secs(8 * 86400))
             .unwrap();
     }
-    assert_eq!(partial::inventory(root, false).unwrap().len(), 1);
+    let files = [sample(root, "current")];
+    let progress = Progress::default();
+    assert_eq!(
+        inspect(root, &files, progress.clone()).await.unwrap().bytes,
+        2
+    );
     assert!(stale.exists() && empty.exists());
-    assert_eq!(partial::inventory(root, true).unwrap().len(), 1);
+    let queue = scan_files(root, &files, &progress, true).await.unwrap();
+    assert_eq!(queue.saved, 1);
     assert!(!stale.exists() && !empty.exists());
     assert!(fresh.exists() && foreign.exists());
 }
@@ -558,7 +616,7 @@ async fn checksum_failure_does_not_replace_a_file_or_report_completion() {
     let file = sample(dir.path(), "broken");
     fs::write(&file.path, b"old").await.unwrap();
     let root = fs::canonicalize(dir.path()).await.unwrap();
-    partial::inventory(&root, true).unwrap();
+    partial::prepare(&root).unwrap();
     let progress = Progress::default();
     progress.set(Stage::Downloading {
         received: 0,

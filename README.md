@@ -43,7 +43,7 @@ On the **Игра** (Play) or **Версии** (Versions) tab, open **Верси
 
 ### Launcher settings
 
-The [v0.1.3 development build](docs/releases/v0.1.3.md) adds separate Java paths, background checks and resumable file downloads. The [v0.1.2 release](docs/releases/v0.1.2.md) includes automatic memory, Java discovery and window preferences.
+The [v0.1.3 development build](docs/releases/v0.1.3.md) adds separate Java paths, background checks, resumable downloads, disk usage and diagnostics. The [v0.1.2 release](docs/releases/v0.1.2.md) includes automatic memory, Java discovery and window preferences.
 
 Preview [automatic memory](docs/memory.png), the [Java manager](docs/java-manager.png) and [window behavior](docs/behavior.png) with sample data.
 
@@ -94,13 +94,19 @@ MineRust checks the selected Java executable before downloading the client. Only
 
 The [download panel](docs/download.png) shows bytes received, verified files, speed and estimated time remaining. You can switch between **Игра**, **Версии** and **Настройки** during installation. Version and launch settings stay locked while files are in use. **Пауза** (Pause) suspends an active transfer. **Продолжить** (Resume) continues it.
 
-Transient network failures trigger automatic retries. Select **Повторить сейчас** (Retry now) to skip the wait. After closing MineRust, choose **Продолжить** under **Версии** for an interrupted game installation. MineRust keeps verified files and requests the remaining bytes of each incomplete file where supported. It restarts an individual file if the server declines the range or the resumed data fails verification. Empty and week-old partial files are cleaned up when a new transfer starts.
+Transient network failures trigger automatic retries. Select **Повторить сейчас** (Retry now) to skip the wait. After closing MineRust, choose **Продолжить** under **Версии** for an interrupted game installation. MineRust keeps verified files and requests the remaining bytes of each incomplete file where supported. It restarts an individual file if the server declines the range or the resumed data fails verification.
+
+If a complete file was left in staging, MineRust checks its size and checksum before reusing it. The download estimate accounts for that file, while the disk estimate allows space for a replacement. When an installation needs files, MineRust removes empty or expired partial downloads from its staging directory before measuring free space. Partial downloads expire after seven days. File checks leave the cache untouched.
 
 **Запуск…** (Starting) changes to **Игра запущена** (Game running) when Windows starts the game process. Reaching the main menu is a separate step inside Minecraft. Closing the launcher window during startup or play minimizes it and keeps the release locked. MineRust restores the window when the process exits if you used the close button.
 
 Open **Журнал событий** (Event log) using the terminal icon beside the folder in the header, or **Журнал** after a failure. The [example report](docs/journal.png) shows a simulated memory allocation error. For Java or memory problems, use **К настройкам** to change the runtime or memory limit. For missing libraries, select **К версиям** and then **Проверить файлы**.
 
-**Копировать** copies up to 100 recent events from this session. **Открыть файл** opens the local launcher log, which keeps one previous file and rotates at 128 KiB. If writing fails, the in-app report remains available. MineRust records predefined events, release and runtime versions, memory limits, exit codes and diagnostic categories. Raw console output, launch arguments and account details are excluded. Minecraft manages its own logs separately.
+Opening the event log starts a background count of local MineRust files. The status bar shows total file sizes, worlds, cache, managed Java and free disk space. Saved worlds still count after removing a client. The scan skips links and marks incomplete totals if folders are inaccessible or the scan takes more than five seconds.
+
+**Копировать** (Copy) puts a diagnostic summary and up to 100 recent events on the clipboard. Wait for the disk summary to include storage details. The report uses the launcher and game versions, Java requirements, memory settings, file checks and predefined error messages. It excludes paths, world names, account details, console output and launch arguments. Nothing is sent automatically.
+
+**Открыть файл** (Open file) opens the local event log, which keeps one previous file and rotates at 128 KiB. If writing fails, the in-app report remains available. Minecraft manages its own logs separately.
 
 ## Microsoft sign-in and game ownership
 

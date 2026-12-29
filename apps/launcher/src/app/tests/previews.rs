@@ -200,7 +200,11 @@ async fn render_previews() {
         }),
     ));
     render(&app, &destination, "launch-error", 840, 540);
-    let _ = app.update(Message::ToggleJournal);
+    let failure = app.error.clone();
+    let measure = app.update(Message::ToggleJournal);
+    super::launch::drive(&mut app, measure).await;
+    assert_eq!(app.error, failure);
+    app.usage.as_mut().unwrap().free = Some(128 << 30);
     snapshot(&app, "journal");
     render(&app, &destination, "journal-small", 840, 540);
 

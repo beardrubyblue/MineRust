@@ -1,8 +1,19 @@
 //! Shared local file checks for installed versions and launcher logs.
+mod usage;
 use anyhow::{Result, ensure};
 use std::fs::{self, Metadata};
 use std::io::ErrorKind;
 use std::path::Path;
+pub use usage::Usage;
+
+pub fn disk_space(root: &Path) -> Result<fs4::FsStats> {
+    for dir in root.ancestors() {
+        if dir.try_exists()? {
+            return Ok(fs4::statvfs(dir)?);
+        }
+    }
+    anyhow::bail!("Каталог установки недоступен")
+}
 
 pub fn replace(root: &Path, name: &str, data: &[u8]) -> Result<()> {
     use std::io::Write;

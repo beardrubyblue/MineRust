@@ -225,38 +225,40 @@ impl App {
             Job::Download(Target::Java),
             Task::perform(
                 async move {
-                    super::report(
-                        async {
-                            let runtime = match current {
-                                Some(runtime) => runtime,
-                                None => {
-                                    catalog::version_info(
-                                        &http,
-                                        &reference.context("Не найден выпуск Mojang")?,
-                                    )
-                                    .await?
-                                    .java_version
-                                }
-                            };
-                            ensure!(
-                                runtime.major_version == major,
-                                "Версия Java в каталоге Mojang изменилась"
-                            );
-                            let (exe, files) = catalog::java_files(&http, &root, &runtime).await?;
-                            download::install(&http, &root, &files, progress.clone()).await?;
-                            progress.validating_java();
-                            game::probe_java(&exe, major).await?;
-                            Ok(exe)
-                        }
-                        .await,
-                    )
+                    async {
+                        let runtime = match current {
+                            Some(runtime) => runtime,
+                            None => {
+                                catalog::version_info(
+                                    &http,
+                                    &reference.context("Не найден выпуск Mojang")?,
+                                )
+                                .await?
+                                .java_version
+                            }
+                        };
+                        ensure!(
+                            runtime.major_version == major,
+                            "Версия Java в каталоге Mojang изменилась"
+                        );
+                        let (exe, files) = catalog::java_files(&http, &root, &runtime).await?;
+                        download::install(&http, &root, &files, progress.clone()).await?;
+                        progress.validating_java();
+                        game::probe_java(&exe, major).await?;
+                        Ok::<_, anyhow::Error>(exe)
+                    }
+                    .await
+                    .map_err(Arc::new)
                 },
                 move |result| Message::ManagedJava(job, result),
             ),
         ))
     }
 
-    pub(super) fn finish_java(&mut self, result: super::Response<PathBuf>) -> Task<Message> {
+    pub(super) fn finish_java(
+        &mut self,
+        result: Result<PathBuf, Arc<anyhow::Error>>,
+    ) -> Task<Message> {
         self.abort = None;
         self.job = None;
         self.library.checks.clear();
@@ -271,8 +273,7 @@ impl App {
             }
             Err(error) => {
                 self.verified_java = None;
-                self.journal.error("Не удалось установить Java от Mojang");
-                self.error = Some(error);
+                self.install_failed(&error, "Не удалось установить Java от Mojang");
             }
         }
         self.scan_java(false)

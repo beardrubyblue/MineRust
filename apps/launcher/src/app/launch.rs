@@ -20,6 +20,18 @@ impl App {
         self.error = Some(reason.to_string());
     }
 
+    pub(super) fn install_failed(&mut self, error: &anyhow::Error, fallback: &'static str) {
+        if let Some(reason) = error.downcast_ref::<game::Failure>() {
+            self.launch_failed(*reason);
+        } else if let Some(problem) = download::Problem::identify(error) {
+            self.journal.download_problem(problem);
+            self.error = Some(problem.to_string());
+        } else {
+            self.journal.error(fallback);
+            self.error = Some(format!("{error:#}"));
+        }
+    }
+
     pub(super) fn install(&mut self, target: Target) -> Task<Message> {
         let Some(plan) = self.plan.clone() else {
             return Task::none();
@@ -70,10 +82,9 @@ impl App {
             .flatten();
         match (job, result) {
             (_, Err(error)) => {
-                if let Some(reason) = error.downcast_ref::<game::Failure>() {
-                    self.launch_failed(*reason);
-                } else {
-                    self.journal.error(match self.progress.snapshot() {
+                self.install_failed(
+                    &error,
+                    match self.progress.snapshot() {
                         download::Stage::Preparing => {
                             "Не удалось открыть папку версии. Возможно, она занята."
                         }
@@ -82,9 +93,8 @@ impl App {
                         }
                         download::Stage::Downloading { .. } => "Ошибка загрузки или записи файлов",
                         _ => "Не удалось завершить установку",
-                    });
-                    self.error = Some(format!("{error:#}"));
-                }
+                    },
+                );
             }
             (Some(Job::Download(Target::Java)), Ok(_)) => {
                 self.journal.success("Java проверена и готова к запуску");

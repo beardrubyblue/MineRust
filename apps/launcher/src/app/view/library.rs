@@ -90,6 +90,7 @@ impl App {
         .on_press_maybe(enabled.then_some(action));
         let info: Ui = if let Some(plan) = &self.plan {
             let size = match self.library.checks.get(&self.prefs.version) {
+                Some(check) if check.bytes == 0 => "Без загрузки".into(),
                 Some(check) => format!("Скачать {}", format_size(check.bytes)),
                 None => format!("Всего {}", format_size(plan.size())),
             };

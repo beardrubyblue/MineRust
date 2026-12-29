@@ -91,6 +91,10 @@ impl Journal {
         self.push(Level::Error, failure.to_string())
     }
 
+    pub fn download_problem(&mut self, problem: crate::download::Problem) {
+        self.push(Level::Error, problem.to_string())
+    }
+
     pub fn prepare(&mut self, id: &str, java: u32, memory_gb: u32) {
         if id.len() <= 24 && catalog::supported_id(id) {
             self.push(

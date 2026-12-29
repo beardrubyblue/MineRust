@@ -1,3 +1,4 @@
+mod diagnostics;
 mod launch;
 mod library;
 mod login;
@@ -17,6 +18,7 @@ use crate::{
     journal::Journal,
     memory::Memory,
     settings::{self, Settings},
+    storage::Usage,
 };
 use anyhow::{Context, Result};
 use iced::{Size, Subscription, Task, Theme, window};
@@ -100,6 +102,7 @@ enum Message {
     Save(bool),
     Folder,
     ToggleJournal,
+    Measured(Option<Usage>),
     CopyJournal,
     OpenJournal,
     CloseRequested(window::Id),
@@ -124,7 +127,7 @@ enum Message {
     JavaScanned(u64, bool),
     SelectJava(PathBuf),
     ManageJava(u32),
-    ManagedJava(u64, Response<PathBuf>),
+    ManagedJava(u64, Result<PathBuf, Arc<anyhow::Error>>),
     Progress,
     Pause(u64, bool),
     RetryDownload(u64),
@@ -152,6 +155,8 @@ struct App {
     journal: Journal,
     journal_open: bool,
     journal_note: Option<&'static str>,
+    usage: Option<Usage>,
+    measuring: bool,
     minimized: Option<window::Id>,
     window: Option<window::Id>,
     picker: Option<Picker>,
@@ -237,6 +242,8 @@ impl App {
             journal: Journal::default(),
             journal_open: false,
             journal_note: None,
+            usage: None,
+            measuring: false,
             minimized: None,
             window: None,
             picker: None,
@@ -453,6 +460,7 @@ impl App {
                     | Message::RetryDownload(_)
                     | Message::CloseRequested(_)
                     | Message::ToggleJournal
+                    | Message::Measured(_)
                     | Message::CopyJournal
                     | Message::OpenJournal
                     | Message::Spawned(_)
@@ -561,10 +569,28 @@ impl App {
                 self.library.confirm = None;
                 self.journal_open = !self.journal_open;
                 self.journal_note = None;
+                if self.journal_open && !self.measuring {
+                    self.memory = Memory::read();
+                    self.measuring = true;
+                    self.usage = None;
+                    let root = self.root.clone();
+                    return Ok(Task::perform(
+                        async move {
+                            tokio::task::spawn_blocking(move || Usage::read(&root))
+                                .await
+                                .ok()
+                        },
+                        Message::Measured,
+                    ));
+                }
+            }
+            Message::Measured(usage) => {
+                self.measuring = false;
+                self.usage = usage;
             }
             Message::CopyJournal if self.journal_open => {
-                self.journal_note = Some("События этого сеанса скопированы");
-                return Ok(iced::clipboard::write(self.journal.report()));
+                self.journal_note = Some("Диагностика и события сеанса скопированы");
+                return Ok(iced::clipboard::write(self.diagnostic_report()));
             }
             Message::OpenJournal if self.journal_open => {
                 let result = self
@@ -800,21 +826,22 @@ impl App {
                     self.log_readiness(&report);
                 }
                 self.library.checks.insert(version.clone(), info);
-                if info.check_space().is_err() {
-                    self.journal.error("Недостаточно места для установки");
-                } else if info.missing > 0 {
+                info.check_space()
+                    .inspect_err(|problem| self.journal.download_problem(*problem))?;
+                if info.missing > 0 {
                     self.journal
                         .info("Часть файлов нужно загрузить или восстановить");
                 } else {
                     self.journal
                         .success("Проверка завершена. Все файлы в порядке");
                 }
-                info.check_space()?;
                 self.notice = Some(if info.missing == 0 {
                     format!(
                         "{version}  ·  Все файлы проверены ({})  ·  Загрузка не нужна",
                         info.cached
                     )
+                } else if info.bytes == 0 {
+                    format!("{version}  ·  Файлы уже загружены. Завершите установку с диска")
                 } else {
                     format!(
                         "{version}  ·  В кэше {}/{}  ·  Скачать {}  ·  Свободно {}",
