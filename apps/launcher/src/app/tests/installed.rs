@@ -46,7 +46,10 @@ async fn home_keeps_maintenance_in_the_picker_and_versions_tab() {
         "Обновить список",
         "Обновить каталог",
     ] {
-        assert!(!labels.0.iter().any(|(s, _)| s.contains(label)), "{label}");
+        assert!(
+            !labels.text.iter().any(|(s, _)| s.contains(label)),
+            "{label}"
+        );
     }
     for page in [Page::Home, Page::Library] {
         if page == Page::Library {
@@ -57,8 +60,14 @@ async fn home_keeps_maintenance_in_the_picker_and_versions_tab() {
             ));
         }
         let _ = click(&mut app, "Версия игры");
+        let (_, menu) = layout(&app, size, &mut renderer);
+        for (text, _) in &menu.text {
+            assert!(!text.contains("Mojang") && !text.contains("4 версии"));
+            assert_ne!(text, "Обновить каталог");
+            assert_ne!(text, "0");
+        }
         assert!(matches!(
-            click_label(&app, size, "Обновить каталог").as_slice(),
+            click_label(&app, size, versions::REFRESH).as_slice(),
             [Message::Reload]
         ));
         let _ = app.update(Message::DismissVersions);
@@ -73,13 +82,16 @@ fn refreshing_the_catalog_keeps_play_controls_in_place_and_offers_retry_on_failu
     let mut renderer = iced::Renderer::new(view::FONT, iced::Pixels(16.));
     let (_, ready) = layout(&app, size, &mut renderer);
     let _ = click(&mut app, "Версия игры");
-    let _ = click(&mut app, "Обновить каталог");
+    let _ = click(&mut app, versions::REFRESH);
     assert!(app.picker.is_none() && app.loading);
     let (_, loading) = layout(&app, size, &mut renderer);
     for label in ["Версия игры", "Память", "Играть"] {
         assert_eq!(ready.bounds(label), loading.bounds(label));
     }
     assert!(click_label(&app, size, "Играть").is_empty());
+    let _ = click(&mut app, "Версия игры");
+    assert!(click_label(&app, size, versions::REFRESH).is_empty());
+    let _ = app.update(Message::DismissVersions);
     let _ = app.update(Message::Catalog(app.plan_id, Err("Нет сети".into())));
     assert!(matches!(
         click_label(&app, size, "Повторить").as_slice(),

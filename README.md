@@ -39,7 +39,7 @@ On Windows x64, MineRust checks [GitHub Releases](https://github.com/beardrubybl
 
 [Preview the update prompt](docs/update.png) with a simulated release. On v0.1.0, complete the setup wizard once after restarting. From v0.1.1 onward, the [updater](apps/launcher/src/updates.rs) verifies the package, silently extracts and verifies the new launcher, then replaces it in place. The previous executable stays in `.minerust-rollback` beside the launcher. The [release guide](docs/updates.md) covers publishing, checks and recovery.
 
-On the **Игра** (Play) or **Версии** (Versions) tab, open **Версия игры** (Game version) and type a release number. The current release appears first until you start typing. Use the arrow keys to navigate, Enter to select, or Esc to close the list. The launcher remembers your selection. In v0.1.2, the [version picker](docs/version-picker.png) shows the release count and **Обновить каталог** (Refresh catalog) fetches the latest list from Mojang.
+On the **Игра** (Play) or **Версии** (Versions) tab, open **Версия игры** (Game version) and type a release number. The current release appears first until you start typing. Use the arrow keys to navigate, Enter to select, or Esc to close the list. The launcher remembers your selection. In v0.1.2, click the refresh icon next to the search field in the [version picker](docs/version-picker.png) to fetch the latest list from Mojang.
 
 ### Settings in the v0.1.2 development build
 

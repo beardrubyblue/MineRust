@@ -486,13 +486,3 @@ pub(super) fn install_status(job: Job, stage: Stage) -> (f32, String) {
         Stage::Ready => (1., "Файлы готовы к запуску".into()),
     }
 }
-
-fn version_count(n: usize) -> String {
-    let word = match (n % 100, n % 10) {
-        (11..=14, _) => "версий",
-        (_, 1) => "версия",
-        (_, 2..=4) => "версии",
-        _ => "версий",
-    };
-    format!("{n} {word}")
-}

@@ -101,6 +101,16 @@ impl App {
             .center_y(Fill)
             .padding(padding::right(7))
         ];
+        let refresh = button(icon(RELOAD, 17.))
+            .padding(10)
+            .style(control)
+            .on_press_maybe((self.job.is_none() && !self.loading).then_some(Message::Reload));
+        let search = row![
+            field,
+            container(hint(refresh, "Обновить каталог")).id(versions::REFRESH)
+        ]
+        .spacing(8)
+        .align_y(Center);
         let list: Ui = if matches.is_empty() {
             container(text("Версия не найдена").size(15).color(MUTED))
                 .center(Fill)
@@ -157,29 +167,10 @@ impl App {
                 ))
                 .into()
         };
-        let refresh = button(
-            row![
-                icon(RELOAD, 14.),
-                text("Обновить каталог").size(13).font(MED)
-            ]
-            .spacing(7)
-            .align_y(Center),
-        )
-        .padding([7, 8])
-        .style(ghost)
-        .on_press_maybe((self.job.is_none() && !self.loading).then_some(Message::Reload));
-        let catalog = row![
-            text(format!("Mojang  ·  {}", version_count(self.releases.len())))
-                .size(13)
-                .color(MUTED),
-            space::horizontal(),
-            refresh
-        ]
-        .align_y(Center);
-        container(column![field, list, separator(), catalog].spacing(9))
+        let list = container(list).height(5. * versions::ROW);
+        container(column![search, list].spacing(9))
             .padding(12)
             .width(314)
-            .height(5. * versions::ROW + 121.)
             .style(|_| container::Style {
                 background: Some(PANEL.into()),
                 border: border(LINE, 10.),

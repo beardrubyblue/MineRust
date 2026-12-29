@@ -291,7 +291,6 @@ impl App {
         );
         let title = row![
             text("Мои версии").size(23).font(BOLD),
-            badge(self.library.entries.len().to_string()),
             space::horizontal(),
             refresh
         ]

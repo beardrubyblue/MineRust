@@ -4,6 +4,7 @@ use iced::widget::operation;
 use iced::{Subscription, Task};
 
 pub(super) const SEARCH: &str = "version-search";
+pub(super) const REFRESH: &str = "version-refresh";
 pub(super) const LIST: &str = "version-list";
 pub(super) const ROW: f32 = 38.;
 

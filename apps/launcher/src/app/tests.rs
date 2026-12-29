@@ -146,15 +146,23 @@ async fn background_download_keeps_controls_across_tabs_but_locks_the_installati
 }
 
 #[derive(Default)]
-struct Labels(Vec<(String, Rectangle)>);
+struct Labels {
+    text: Vec<(String, Rectangle)>,
+    controls: std::collections::HashMap<widget::Id, Rectangle>,
+}
 
 impl Labels {
     fn bounds(&self, label: &str) -> Rectangle {
-        self.0
+        self.text
             .iter()
             .find(|(text, _)| text == label)
             .map(|(_, bounds)| *bounds)
-            .unwrap_or_else(|| panic!("Label missing from the view: {label}"))
+            .or_else(|| {
+                self.controls
+                    .get(&widget::Id::from(label.to_owned()))
+                    .copied()
+            })
+            .unwrap_or_else(|| panic!("Label or control missing from the view: {label}"))
     }
 }
 
@@ -164,7 +172,13 @@ impl widget::Operation for Labels {
     }
 
     fn text(&mut self, _: Option<&widget::Id>, bounds: Rectangle, text: &str) {
-        self.0.push((text.to_owned(), bounds));
+        self.text.push((text.to_owned(), bounds));
+    }
+
+    fn container(&mut self, id: Option<&widget::Id>, bounds: Rectangle) {
+        if let Some(id) = id {
+            self.controls.insert(id.clone(), bounds);
+        }
     }
 }
 
