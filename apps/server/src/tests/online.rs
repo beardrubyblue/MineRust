@@ -1,4 +1,7 @@
 //! Exercise the real TCP state machine with a local, test-only session endpoint.
+mod configuration;
+mod play;
+
 use super::{LOGIN, START, check_status};
 use crate::{Server, auth::Sessions, crypto::Encrypted, serve};
 use openssl::{encrypt::Encrypter, pkey::PKey, rsa::Padding};
@@ -128,23 +131,16 @@ async fn expect_denied(addr: SocketAddr, reason: &str) {
 }
 
 #[tokio::test]
-async fn online_mode_reserves_one_place_until_ack_and_releases_it_on_disconnect() {
+async fn invalid_login_acknowledgement_and_eof_both_release_the_slot() {
     let addr = fixture(200, VALID, ID).await;
     let mut first = admitted(addr).await;
     expect_denied(addr, "занято").await;
-    first.write_all(&[1, 3]).await.unwrap();
+    first.write_all(&[1, 0]).await.unwrap(); // This is not a Login Acknowledged.
     first.flush().await.unwrap();
-    let packet = frame(&mut first).await;
-    assert_eq!(&packet[..9], b"\x02\x0a\x08\x00\x04text");
-    assert!(String::from_utf8_lossy(&packet).contains("Вход подтверждён"));
-    drop(first);
+    assert_eq!(first.read(&mut [0]).await.unwrap(), 0);
     let mut second = admitted(addr).await;
-    second.write_all(&[1, 0]).await.unwrap(); // This is not a Login Acknowledged.
-    second.flush().await.unwrap();
+    second.shutdown().await.unwrap();
     assert_eq!(second.read(&mut [0]).await.unwrap(), 0);
-    let mut third = admitted(addr).await;
-    third.shutdown().await.unwrap();
-    assert_eq!(third.read(&mut [0]).await.unwrap(), 0);
     drop(admitted(addr).await);
     check_status(addr).await;
 }

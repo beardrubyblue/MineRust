@@ -170,11 +170,11 @@ MineRust keeps its data under `%LOCALAPPDATA%\MineRust` and leaves existing laun
 
 ## Server prototype
 
-The [server](apps/server) listens only on `127.0.0.1:25565` for Java Edition 1.21.1 (protocol 767). It supports status queries, encrypted login, Mojang session verification and a local UUID allowlist. One verified player at a time can reach the start of Configuration. **Players cannot join a world yet.**
+The [server](apps/server) listens only on `127.0.0.1:25565` for Java Edition 1.21.1 (protocol 767). It supports status queries, encrypted login, Mojang session verification and a local UUID allowlist. **One verified player can enter a flat test world in Adventure mode.**
 
 The [first playable server milestone](docs/server-mvp.md) targets a 15-minute run through a flat world and two successful reconnects with an unmodified Java 1.21.1 client. The [protocol notes](docs/server-protocol-767.md) and [acceptance route](docs/acceptance.md#server-route) are in Russian.
 
-The server embeds a [versioned registry snapshot](apps/server/data/1.21.1/registries.json) and checks it before opening the port. It contains the ordered keys for 11 synchronized registries, block state ranges, dimension geometry and resolved tag IDs. Sending these registries to the client is the next milestone.
+The server checks an embedded [registry snapshot](apps/server/data/1.21.1/registries.json) before opening the port. Once the client confirms the built-in `minecraft:core` pack for 1.21.1, the server sends 11 registries and 514 tags. Clients without that exact pack receive a disconnect message. The snapshot contains ordered registry keys and relies on the client for the corresponding data.
 
 ### Build and test the server
 
@@ -206,9 +206,9 @@ The query prints the server version, protocol, player count and round-trip time.
 2. Add your Minecraft Java **profile UUID** as a quoted string inside `allowed_uuids` and restart the server. An empty list keeps login closed. Invalid configuration stops startup.
 3. Start an unmodified Java 1.21.1 client with a valid online session and connect to `127.0.0.1:25565`. The client and server both need access to Mojang's session service. No Microsoft token or launcher client ID goes in the server configuration.
 
-After the client acknowledges login, the server sends “MineRust · Вход подтверждён. Мир ещё не готов” (login confirmed, world pending) and releases the slot. The **Connection Lost** screen with that message is expected at this stage. Stop the server with Ctrl+C.
+You should spawn at `(0.5, 64, 0.5)` on an orange marker between two paths. Press F3 to check the coordinates and daylight. The server sends a fixed square of 5×5 to 9×9 chunks depending on your view distance. With a radius of four chunks, moving past ±63 on either axis returns you to spawn. Movement validation and loading new terrain as you move are still in development. The world is read-only. Stop the server with Ctrl+C.
 
-An unmodified 1.21.1 client launched through Prism on Windows x64 [completed two logins](docs/acceptance.md#server-tests) against the same local server process. This tested server-side session verification. MineRust Launcher sign-in requires a separate check.
+An unmodified 1.21.1 client launched through Prism on Windows x64 [entered the world twice](docs/acceptance.md#server-tests) on the same server process. The first connection lasted over two minutes. Status changed to `1/1` after the client acknowledged its position and the first chunk batch, then returned to `0/1` on disconnect. MineRust Launcher sign-in requires a separate check.
 
 ## Development checks
 

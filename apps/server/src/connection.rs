@@ -1,19 +1,25 @@
 use crate::{
-    auth::{Failure, Sessions},
-    crypto::Keys,
+    auth::{Failure, Profile, Sessions},
+    configuration::Configuration,
+    crypto::{Encrypted, Keys},
     registry::Registries,
+    session,
 };
 use minerust_protocol::{
-    GAME_VERSION, PROTOCOL_VERSION, configuration,
-    handshake::{self, Intent},
-    login::{self, LoginStart},
+    GAME_VERSION, PROTOCOL_VERSION,
+    handshake::{self, Handshake, Intent},
+    login,
     status::{self, Players, Status},
 };
-use std::{io, time::Duration};
+use std::{
+    io,
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
-    sync::Semaphore,
+    sync::{Semaphore, SemaphorePermit},
     time::timeout,
 };
 
@@ -25,9 +31,19 @@ struct Online {
     sessions: Sessions,
 }
 
+// Admission ends the login deadline and returns the encrypted transport. The
+// player permit stays live across Configuration and Play until this is dropped.
+struct Admitted<'a> {
+    stream: Encrypted<&'a mut TcpStream>,
+    profile: Profile,
+    _slot: SemaphorePermit<'a>,
+}
+
 pub struct Server {
     pub registries: Registries,
-    status: Status,
+    configuration: Configuration,
+    motd: &'static str,
+    present: AtomicBool,
     online: Option<Online>,
     checking: Semaphore,
     player: Semaphore,
@@ -41,13 +57,15 @@ impl Server {
                     keys: Keys::generate()?,
                     sessions,
                 }),
-                "MineRust · Проверка входа · Мир ещё не готов",
+                "MineRust · Тестовая площадка · 1.21.1",
             ),
             None => (None, "MineRust · Проверка связи · Вход пока закрыт"),
         };
         Ok(Self {
+            configuration: Configuration::new(&registries)?,
             registries,
-            status: Status::new(motd, Players { online: 0, max: 1 }),
+            motd,
+            present: AtomicBool::new(false),
             online,
             checking: Semaphore::new(4),
             player: Semaphore::new(1),
@@ -58,32 +76,27 @@ impl Server {
         let hello = timeout(PROBE_TIMEOUT, handshake::read(stream)).await??;
         // Status accepts version -1 and stays available even if all login permits are busy.
         if hello.intent == Intent::Status {
-            return timeout(PROBE_TIMEOUT, status::respond(stream, &self.status)).await?;
+            let online = u32::from(self.present.load(Ordering::Relaxed));
+            let status = Status::new(self.motd, Players { online, max: 1 });
+            return timeout(PROBE_TIMEOUT, status::respond(stream, &status)).await?;
         }
         stream.set_nodelay(true)?;
-        let result = timeout(LOGIN_TIMEOUT, async {
-            if hello.intent == Intent::Transfer {
-                return login::disconnect(
-                    stream,
-                    "MineRust · Переход с другого сервера не поддерживается",
-                )
-                .await;
-            }
-            if hello.protocol_version != PROTOCOL_VERSION {
-                return login::disconnect(stream, &format!("Нужен Minecraft Java {GAME_VERSION}"))
-                    .await;
-            }
-            let Ok(_checking) = self.checking.try_acquire() else {
-                return login::disconnect(stream, "MineRust · Слишком много попыток входа").await;
-            };
-            let start = timeout(PROBE_TIMEOUT, login::read_start(stream)).await??;
-            match &self.online {
-                Some(online) => self.login(stream, online, start).await,
-                None => login::disconnect(stream, "MineRust · Вход пока закрыт").await,
-            }
-        })
-        .await?;
-        result?;
+        if let Some(mut client) = timeout(LOGIN_TIMEOUT, self.login(stream, hello)).await??
+            && let Some(settings) = self.configuration.run(&mut client.stream).await?
+        {
+            println!(
+                "Play · Получен Finish Configuration от клиента · обзор {} чанка",
+                settings.view_distance
+            );
+            session::run(
+                &mut client.stream,
+                &client.profile,
+                &self.registries,
+                settings.view_distance,
+                &self.present,
+            )
+            .await?;
+        }
         // Closing with unread bytes can reset TCP and lose the disconnect reason.
         // Send FIN first, then drain a bounded amount of pipelined input.
         stream.shutdown().await?;
@@ -95,12 +108,32 @@ impl Server {
         Ok(())
     }
 
-    async fn login(
-        &self,
-        socket: &mut TcpStream,
-        online: &Online,
-        start: LoginStart,
-    ) -> io::Result<()> {
+    async fn login<'a>(
+        &'a self,
+        socket: &'a mut TcpStream,
+        hello: Handshake,
+    ) -> io::Result<Option<Admitted<'a>>> {
+        if hello.intent == Intent::Transfer {
+            login::disconnect(
+                socket,
+                "MineRust · Переход с другого сервера не поддерживается",
+            )
+            .await?;
+            return Ok(None);
+        }
+        if hello.protocol_version != PROTOCOL_VERSION {
+            login::disconnect(socket, &format!("Нужен Minecraft Java {GAME_VERSION}")).await?;
+            return Ok(None);
+        }
+        let Ok(_checking) = self.checking.try_acquire() else {
+            login::disconnect(socket, "MineRust · Слишком много попыток входа").await?;
+            return Ok(None);
+        };
+        let start = timeout(PROBE_TIMEOUT, login::read_start(socket)).await??;
+        let Some(online) = &self.online else {
+            login::disconnect(socket, "MineRust · Вход пока закрыт").await?;
+            return Ok(None);
+        };
         let (mut stream, id) = online.keys.negotiate(socket).await?;
         let profile = match online.sessions.verify(&start, &id).await {
             Ok(profile) => profile,
@@ -113,12 +146,14 @@ impl Server {
                     }
                 };
                 eprintln!("Login · {error:?}");
-                return login::disconnect(&mut stream, reason).await;
+                login::disconnect(&mut stream, reason).await?;
+                return Ok(None);
             }
         };
         // A permit belongs to this connection. Cancellation, EOF and every error drop it.
-        let Ok(_slot) = self.player.try_acquire() else {
-            return login::disconnect(&mut stream, "MineRust · Место уже занято").await;
+        let Ok(slot) = self.player.try_acquire() else {
+            login::disconnect(&mut stream, "MineRust · Место уже занято").await?;
+            return Ok(None);
         };
         login::success(
             &mut stream,
@@ -129,7 +164,10 @@ impl Server {
         .await?;
         login::read_acknowledged(&mut stream).await?;
         println!("Configuration · Профиль проверен, клиент подтвердил вход");
-        configuration::disconnect(&mut stream, "MineRust · Вход подтверждён. Мир ещё не готов")
-            .await
+        Ok(Some(Admitted {
+            stream,
+            profile,
+            _slot: slot,
+        }))
     }
 }

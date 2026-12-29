@@ -37,6 +37,10 @@ async fn exchange(addr: SocketAddr, request: &[u8]) -> Vec<u8> {
 }
 
 async fn check_status(addr: SocketAddr) {
+    check_count(addr, 0).await;
+}
+
+async fn check_count(addr: SocketAddr, expected: u32) {
     timeout(Duration::from_secs(3), async {
         let mut stream = TcpStream::connect(addr).await.unwrap();
         let (reply, _) = status::query(&mut stream, "localhost", addr.port())
@@ -45,7 +49,7 @@ async fn check_status(addr: SocketAddr) {
         assert_eq!(reply.version.protocol, 767);
         assert_eq!(reply.version.name, "1.21.1");
         let players = reply.players.unwrap();
-        assert_eq!((players.online, players.max), (0, 1));
+        assert_eq!((players.online, players.max), (expected, 1));
     })
     .await
     .expect("status stopped responding");

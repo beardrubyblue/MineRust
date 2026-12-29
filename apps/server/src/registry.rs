@@ -23,20 +23,20 @@ fn invalid(reason: impl fmt::Display) -> io::Error {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct BiomeId(u16);
+pub(crate) struct BiomeId(pub u16);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct DimensionId(u16);
+pub(crate) struct DimensionId(pub u16);
 
-struct FlatWorld {
-    dimension: DimensionId,
-    biome: BiomeId,
-    air: StateId,
-    foundation: StateId,
-    surface: StateId,
-    path: StateId,
-    stripe: StateId,
-    spawn: StateId,
+pub(crate) struct FlatWorld {
+    pub dimension: DimensionId,
+    pub biome: BiomeId,
+    pub air: StateId,
+    pub foundation: StateId,
+    pub surface: StateId,
+    pub path: StateId,
+    pub stripe: StateId,
+    pub spawn: StateId,
 }
 
 pub struct Registries {
@@ -138,6 +138,10 @@ impl Registries {
 
     pub fn dimension(&self) -> &Dimension {
         &self.data.dimensions[usize::from(self.world.dimension.0)]
+    }
+
+    pub fn flat(&self) -> &FlatWorld {
+        &self.world
     }
 
     pub fn report(&self) {

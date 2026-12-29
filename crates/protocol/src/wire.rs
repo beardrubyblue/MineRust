@@ -44,15 +44,38 @@ pub async fn frame<R: AsyncRead + Unpin>(src: &mut R, limit: usize) -> io::Resul
     Ok(data)
 }
 
-pub async fn send<W: AsyncWrite + Unpin>(dst: &mut W, packet: &[u8]) -> io::Result<()> {
+pub fn append_frame(out: &mut Vec<u8>, packet: &[u8]) -> io::Result<()> {
     if packet.is_empty() || packet.len() > 0x1f_ffff {
         return Err(invalid("invalid packet size"));
     }
-    let mut out = Vec::with_capacity(packet.len() + 3);
-    put_varint(&mut out, packet.len() as i32);
+    out.reserve(packet.len() + 3);
+    put_varint(out, packet.len() as i32);
     out.extend_from_slice(packet);
+    Ok(())
+}
+
+pub async fn send<W: AsyncWrite + Unpin>(dst: &mut W, packet: &[u8]) -> io::Result<()> {
+    let mut out = Vec::new();
+    append_frame(&mut out, packet)?;
     dst.write_all(&out).await?;
     dst.flush().await
+}
+
+/// Configuration and Play carry the same anonymous NBT text component.
+#[cfg(feature = "server")]
+pub async fn disconnect_nbt<W: AsyncWrite + Unpin>(
+    dst: &mut W,
+    packet_id: u8,
+    reason: &str,
+) -> io::Result<()> {
+    let text = simd_cesu8::mutf8::encode(reason);
+    let len = u16::try_from(text.len()).map_err(|_| invalid("NBT text too long"))?;
+    let mut packet = vec![packet_id, 10, 8, 0, 4]; // unnamed compound, TAG_String
+    packet.extend_from_slice(b"text");
+    packet.extend_from_slice(&len.to_be_bytes());
+    packet.extend_from_slice(&text);
+    packet.push(0); // TAG_End
+    send(dst, &packet).await
 }
 
 pub fn put_string(out: &mut Vec<u8>, text: &str, max_units: usize) -> io::Result<()> {

@@ -1,10 +1,13 @@
 mod auth;
 mod config;
+mod configuration;
 mod connection;
 mod crypto;
 mod registry;
+mod session;
 #[cfg(test)]
 mod tests;
+mod world;
 
 use auth::Sessions;
 use connection::Server;
@@ -14,19 +17,39 @@ use tokio::{net::TcpListener, sync::Semaphore};
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> io::Result<()> {
     let registries = registry::Registries::load()?;
-    if std::env::args_os()
-        .nth(1)
-        .is_some_and(|arg| arg == "--check-registries")
-    {
-        registries.report();
-        return Ok(());
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    match args.as_slice() {
+        [] => {}
+        [arg] if arg == "--check-registries" => {
+            registries.report();
+            return Ok(());
+        }
+        [arg, x, z] if arg == "--dump-chunk" => {
+            use std::io::Write;
+            let parse = |s: &str| {
+                s.parse().map_err(|_| {
+                    io::Error::new(io::ErrorKind::InvalidInput, "Нужны целые координаты чанка")
+                })
+            };
+            let pos = world::ChunkPos {
+                x: parse(x)?,
+                z: parse(z)?,
+            };
+            return io::stdout().lock().write_all(&pos.packet(&registries)?);
+        }
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "minerust-server [--check-registries | --dump-chunk X Z]",
+            ));
+        }
     }
     let allowed = config::load(Path::new(config::PATH))?;
     let sessions = if allowed.is_empty() {
         println!("Вход закрыт · добавьте свой UUID в {}", config::PATH);
         None
     } else {
-        println!("Проверка сессии Mojang · одно место · мир пока не готов");
+        println!("Проверка сессии Mojang · одно место · тестовая площадка");
         Some(Sessions::new(allowed).map_err(|_| io::Error::other("Не удалось настроить HTTPS"))?)
     };
     let server = Server::new(sessions, registries)?;

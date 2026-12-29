@@ -103,23 +103,33 @@ pub async fn success<W: AsyncWrite + Unpin>(
     username: &str,
     properties: &[Property],
 ) -> io::Result<()> {
+    let mut packet = vec![2];
+    put_profile(&mut packet, uuid, username, properties)?;
+    packet.push(1); // strict error handling in 767
+    send(dst, &packet).await
+}
+
+pub(crate) fn put_profile(
+    packet: &mut Vec<u8>,
+    uuid: u128,
+    username: &str,
+    properties: &[Property],
+) -> io::Result<()> {
     if properties.len() > 16 {
         return Err(invalid("too many profile properties"));
     }
-    let mut packet = vec![2];
     packet.extend_from_slice(&uuid.to_be_bytes());
-    put_string(&mut packet, username, NAME_LIMIT)?;
-    put_varint(&mut packet, properties.len() as i32);
+    put_string(packet, username, NAME_LIMIT)?;
+    put_varint(packet, properties.len() as i32);
     for property in properties {
-        put_string(&mut packet, &property.name, MAX_PROPERTY_UNITS)?;
-        put_string(&mut packet, &property.value, MAX_PROPERTY_UNITS)?;
+        put_string(packet, &property.name, MAX_PROPERTY_UNITS)?;
+        put_string(packet, &property.value, MAX_PROPERTY_UNITS)?;
         packet.push(u8::from(property.signature.is_some()));
         if let Some(signature) = &property.signature {
-            put_string(&mut packet, signature, MAX_PROPERTY_UNITS)?;
+            put_string(packet, signature, MAX_PROPERTY_UNITS)?;
         }
     }
-    packet.push(1); // strict error handling in 767
-    send(dst, &packet).await
+    Ok(())
 }
 
 pub async fn read_acknowledged<R: AsyncRead + Unpin>(src: &mut R) -> io::Result<()> {
