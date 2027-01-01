@@ -62,7 +62,7 @@ async fn file_check_keeps_the_library_visible_and_logs_issues_in_place() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = sample(dir.path());
     open_library(&mut app).await;
-    let check = click(&mut app, "Проверить файлы");
+    let check = click(&mut app, "check-selected");
     run_task(&mut app, check).await;
     assert_eq!(app.page, Page::Library);
     assert!(app.notice.as_ref().unwrap().contains("Скачать"));
@@ -116,11 +116,18 @@ async fn home_keeps_maintenance_in_the_picker_and_versions_tab() {
         if page == Page::Library {
             open_library(&mut app).await;
             assert!(matches!(
-                click_label(&app, size, "Проверить файлы").as_slice(),
+                click_label(&app, size, "check-selected").as_slice(),
                 [Message::Inspect]
             ));
         }
-        let _ = click(&mut app, "Версия игры");
+        let _ = click(
+            &mut app,
+            if page == Page::Library {
+                "Добавить версию"
+            } else {
+                "Версия игры"
+            },
+        );
         let (_, menu) = layout(&app, size, &mut renderer);
         for (text, _) in &menu.text {
             assert!(!text.contains("Mojang") && !text.contains("4 версии"));
@@ -216,7 +223,7 @@ async fn checking_detects_same_size_corruption_without_modifying_game_files() {
     let jar = fixture(dir.path(), ID, 3).join("client.jar");
     fs::write(&jar, b"bad").unwrap();
     open_library(&mut app).await;
-    let check = click(&mut app, "Проверить файлы");
+    let check = click(&mut app, "check-1.21.1");
     run_task(&mut app, check).await;
     assert_eq!(app.library.checks[ID].missing, 1);
     assert_eq!(fs::read(&jar).unwrap(), b"bad");
@@ -225,7 +232,7 @@ async fn checking_detects_same_size_corruption_without_modifying_game_files() {
         [Message::InstallVersion]
     ));
     fs::write(&jar, b"abc").unwrap();
-    let check = click(&mut app, "Проверить файлы");
+    let check = click(&mut app, "check-1.21.1");
     run_task(&mut app, check).await;
     assert_eq!(app.library.checks[ID].missing, 0);
     assert!(matches!(
@@ -242,7 +249,7 @@ async fn repair_status_survives_navigation_until_the_client_changes() {
     let jar = fixture(dir.path(), ID, 3).join("client.jar");
     fs::write(&jar, b"bad").unwrap();
     open_library(&mut app).await;
-    let check = click(&mut app, "Проверить файлы");
+    let check = click(&mut app, "check-1.21.1");
     run_task(&mut app, check).await;
     let _ = click(&mut app, "Игра");
     open_library(&mut app).await;
@@ -297,11 +304,52 @@ async fn selection_is_persisted_and_an_old_scan_cannot_replace_the_new_list() {
     fixture(dir.path(), ID, 3);
     fixture(dir.path(), "1.20.1", 3);
     open_library(&mut app).await;
-    let _ = click(&mut app, "Выбрать");
+    for size in [Size::new(840., 540.), Size::new(1040., 654.)] {
+        assert!(click_label(&app, size, "Версия игры").is_empty());
+        assert!(matches!(click_label(&app, size, "1.20.1").as_slice(),
+            [Message::Library(LibraryAction::Choose(id))] if id == "1.20.1"));
+        assert!(matches!(click_label(&app, size, "check-1.20.1").as_slice(),
+            [Message::Library(LibraryAction::Check(id))] if id == "1.20.1"));
+    }
+    let _ = click(&mut app, "1.20.1");
     assert_eq!(Settings::load(dir.path()).unwrap().version, "1.20.1");
     assert_eq!(app.page, Page::Library);
     let scan = app.scan_library();
     run_task(&mut app, scan).await;
     let _ = app.update(Message::Library(LibraryAction::Scanned(1, Ok(vec![]))));
     assert_eq!(app.library.entries.len(), 2);
+}
+
+#[tokio::test]
+async fn choosing_a_local_row_offline_never_reuses_a_different_launch_plan() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = sample(dir.path());
+    fixture(dir.path(), "1.20.1", 3);
+    app.releases.clear();
+    open_library(&mut app).await;
+    let _ = click(&mut app, "1.20.1");
+    assert_eq!(app.prefs.version, "1.20.1");
+    assert!(app.plan.is_none() && app.fallback.is_none() && app.picker.is_none());
+    assert!(matches!(
+        click_label(&app, Size::new(840., 540.), "Повторить").as_slice(),
+        [Message::Reload]
+    ));
+    let _ = app.update(Message::Library(LibraryAction::Choose("1.19.4".into())));
+    assert_eq!(app.prefs.version, "1.20.1");
+}
+
+#[tokio::test]
+async fn inline_catalog_preserves_search_and_back_navigation() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = sample(dir.path());
+    open_library(&mut app).await;
+    let _ = click(&mut app, "Добавить версию");
+    let _ = click(&mut app, "К моим версиям");
+    assert!(app.picker.is_none() && app.page == Page::Library);
+    let _ = click(&mut app, "Добавить версию");
+    let _ = app.update(Message::FilterVersions("1.20".to_owned()));
+    let _ = click(&mut app, "1.20.1");
+    assert!(app.picker.is_none() && app.page == Page::Library);
+    assert_eq!(app.prefs.version, "1.20.1");
+    assert!(app.job.is_none());
 }

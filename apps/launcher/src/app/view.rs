@@ -242,13 +242,29 @@ impl App {
         let brand = row![icon(MARK, 26.), text("MineRust").font(BOLD).size(21)]
             .align_y(Center)
             .spacing(10);
-        let (account, message) = if let Some(a) = &self.account {
-            (
-                row![dot(OK), text(&a.name).size(15).font(MED)],
-                Message::Go(Page::Account),
+        let account: Ui = if let Some(user) = &self.account {
+            let face: Ui = match &self.avatar {
+                Some(head) if user.skin.as_ref() == Some(&head.texture) => {
+                    image(head.image.clone())
+                        .width(24)
+                        .height(24)
+                        .filter_method(image::FilterMethod::Nearest)
+                        .into()
+                }
+                _ => icon(AVATAR, 24.),
+            };
+            hint(
+                container(
+                    button(face)
+                        .padding(7)
+                        .style(ghost)
+                        .on_press_maybe(self.job.is_none().then_some(Message::Go(Page::Account))),
+                )
+                .id("profile-head"),
+                "Профиль Minecraft",
             )
         } else {
-            (
+            button(
                 row![
                     icon(MS, 17.),
                     text(if self.recovered_version.is_some() {
@@ -260,14 +276,15 @@ impl App {
                     })
                     .size(15)
                     .font(MED)
-                ],
-                Message::Login,
+                ]
+                .spacing(8)
+                .align_y(Center),
             )
-        };
-        let account = button(account.spacing(8).align_y(Center))
-            .on_press_maybe(self.job.is_none().then_some(message))
+            .on_press_maybe(self.job.is_none().then_some(Message::Login))
             .padding([8, 14])
-            .style(control);
+            .style(control)
+            .into()
+        };
         let folder = hint(
             button(icon(FOLDER, 18.))
                 .padding(10)

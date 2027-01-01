@@ -77,7 +77,7 @@ impl App {
             })
             .into()
     }
-    fn versions(&self, picker: &versions::Picker) -> Ui<'_> {
+    pub(super) fn versions(&self, picker: &versions::Picker) -> Ui<'_> {
         let matches = picker.matches(&self.releases, &self.prefs.version);
         let filter = text_input("Поиск по версии", &picker.query)
             .id(versions::SEARCH)
@@ -167,28 +167,25 @@ impl App {
                 ))
                 .into()
         };
-        let list = container(list).height(5. * versions::ROW);
-        container(column![search, list].spacing(9))
-            .padding(12)
-            .width(314)
-            .style(|_| container::Style {
-                background: Some(PANEL.into()),
-                border: border(LINE, 10.),
-                ..Default::default()
-            })
-            .into()
+        column![search, list].spacing(9).height(Fill).into()
     }
 
-    pub(super) fn version_button(&self) -> Ui<'_> {
+    pub(super) fn version_summary(&self) -> Ui<'_> {
         let caption = column![
             label("Версия игры"),
             text(&self.prefs.version).size(16).font(MED)
         ]
         .spacing(2);
+        row![icon(GRASS, 34.), caption]
+            .spacing(13)
+            .align_y(Center)
+            .into()
+    }
+
+    fn version_button(&self) -> Ui<'_> {
         let opened = self.picker.is_some();
         let body = row![
-            icon(LAND, 34.),
-            caption,
+            self.version_summary(),
             space::horizontal(),
             icon(if opened { UP } else { DOWN }, 20.)
         ]
@@ -269,16 +266,11 @@ impl App {
                 .height(Fill)
                 .into()
         });
-        // The tiny-skia renderer clips overlay layers to the banner's viewport.
+        // The panorama, title gradient and banner stay mounted beneath the picker.
         let hero = stack![space().width(Fill).height(Fill)]
             .extend(art)
-            .extend(self.picker.is_none().then(|| self.title()))
-            .extend(
-                self.picker
-                    .is_none()
-                    .then(|| self.update_banner())
-                    .flatten(),
-            )
+            .push(self.title())
+            .extend(self.update_banner())
             .width(Fill)
             .height(Fill)
             .clip(true);
@@ -296,23 +288,28 @@ impl App {
         let bottom = container(controls.push(self.launch()))
             .width(Fill)
             .padding(padding::horizontal(EDGE).vertical(18));
-        self.with_picker(column![hero, bottom].height(Fill).into())
-    }
-
-    pub(super) fn with_picker<'a>(&'a self, base: Ui<'a>) -> Ui<'a> {
+        let base = column![hero, bottom].height(Fill);
         if let Some(picker) = &self.picker {
             let dismiss =
                 mouse_area(space().width(Fill).height(Fill)).on_press(Message::DismissVersions);
-            let menu = container(opaque(self.versions(picker)));
-            let menu = if self.page == Page::Library {
-                menu.align_top(Fill).padding(padding::left(EDGE).top(81))
-            } else {
-                menu.align_bottom(Fill)
-                    .padding(padding::left(EDGE).bottom(79))
-            };
+            let panel = container(self.versions(picker))
+                .padding(12)
+                .width(314)
+                .height(71. + 5. * versions::ROW)
+                .style(|theme| container::Style {
+                    shadow: iced::Shadow {
+                        color: Color::BLACK.scale_alpha(0.42),
+                        offset: iced::Vector::new(0., 4.),
+                        blur_radius: 14.,
+                    },
+                    ..panel(theme)
+                });
+            let menu = container(opaque(panel))
+                .align_bottom(Fill)
+                .padding(padding::left(EDGE).bottom(79));
             stack![base, opaque(dismiss), menu].into()
         } else {
-            base
+            base.into()
         }
     }
 }

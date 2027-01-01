@@ -1,3 +1,4 @@
+mod avatar;
 mod diagnostics;
 mod executor;
 mod launch;
@@ -120,6 +121,7 @@ enum Message {
     RetryLogin(u64),
     LoginStep(u64, auth::Step),
     SignedIn(u64, login::Outcome),
+    Avatar(Option<avatar::Head>),
     Logout,
     Play,
     Inspect,
@@ -160,6 +162,7 @@ struct App {
     section: Section,
     memory: Memory,
     account: Option<Arc<Account>>,
+    avatar: Option<avatar::Head>,
     login: login::Login,
     catalog: Arc<catalog::Catalog>,
     releases: Vec<Release>,
@@ -257,6 +260,7 @@ impl App {
             section: Section::Memory,
             memory: Memory::read(),
             account: None,
+            avatar: None,
             login: login::Login::default(),
             releases,
             catalog_warning: None,
@@ -379,6 +383,25 @@ impl App {
     fn selected(&self) -> Option<&Release> {
         self.releases.iter().find(|r| r.id == self.prefs.version)
     }
+    fn select_version(&mut self, version: String) -> Result<Task<Message>> {
+        if self.prefs.version == version && self.plan.is_some() {
+            return Ok(Task::none());
+        }
+        let mut prefs = self.prefs.clone();
+        prefs.version = version;
+        if self.settings_warning.is_none() {
+            prefs.save(&self.root)?;
+        }
+        self.error = None;
+        self.notice = None;
+        self.prefs = prefs;
+        // A local row can be selected offline, but can never reuse another
+        // version's launch plan or supply download metadata.
+        self.plan = None;
+        self.fallback = None;
+        Ok(self.prepare())
+    }
+
     fn prepare(&mut self) -> Task<Message> {
         let Some(release) = self.selected().filter(|r| r.supported()).cloned() else {
             return Task::none();
@@ -475,6 +498,14 @@ impl App {
             return Ok(self.update_launcher(action));
         }
         if self.job == Some(Job::Restarting) {
+            return Ok(Task::none());
+        }
+        if let Message::Avatar(head) = message {
+            if let Some(head) = head
+                && self.account.as_ref().and_then(|a| a.skin.as_ref()) == Some(&head.texture)
+            {
+                self.avatar = Some(head);
+            }
             return Ok(Task::none());
         }
         if let Message::WindowReady(id) = message {
@@ -744,21 +775,9 @@ impl App {
             }
             Message::Select(r) => {
                 self.picker = None;
-                if !self.releases.contains(&r)
-                    || (self.plan.is_some() && self.prefs.version == r.id)
-                {
-                    return Ok(Task::none());
+                if self.releases.contains(&r) {
+                    return self.select_version(r.id);
                 }
-                self.error = None;
-                self.notice = None;
-                let mut prefs = self.prefs.clone();
-                prefs.version = r.id;
-                if self.settings_warning.is_none() {
-                    prefs.save(&self.root)?;
-                }
-                self.prefs = prefs;
-                self.fallback = None;
-                return Ok(self.prepare());
             }
             Message::Prepared(id, result) if id == self.plan_id => {
                 self.planning = None;
@@ -827,6 +846,7 @@ impl App {
                 self.settings_warning = None;
                 if changed {
                     self.account = None;
+                    self.avatar = None;
                     auth::logout(&self.prefs.client_id)?;
                 }
                 self.prefs = self.draft.clone();
@@ -865,6 +885,7 @@ impl App {
             Message::Logout => {
                 auth::logout(&self.prefs.client_id)?;
                 self.account = None;
+                self.avatar = None;
                 self.journal.success("Выполнен выход из аккаунта");
                 self.error = None;
                 self.notice = Some("Выполнен выход из аккаунта".into());
@@ -879,7 +900,8 @@ impl App {
             Message::SignedIn(id, result)
                 if id == self.job_id && matches!(self.job, Some(Job::Login | Job::Restore)) =>
             {
-                return self.finish_login(result);
+                let next = self.finish_login(result)?;
+                return Ok(Task::batch([next, self.load_avatar()]));
             }
             Message::Play => return Ok(self.install(Target::Play)),
             Message::InstallVersion => return Ok(self.install(Target::Install)),

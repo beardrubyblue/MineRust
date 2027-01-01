@@ -35,22 +35,35 @@ pub(super) const CODE: &str = r#"<path d="m7 7-5 5 5 5M17 7l5 5-5 5M14 4l-4 16"/
 pub(super) const EXTERNAL: &str =
     r#"<path d="M10 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5M13 3h8v8m0-8L10 14"/>"#;
 
-// A tiny independent landscape on the version selector, drawn on a 24 px grid.
-pub(super) const LAND: &str = r##"
-<defs><clipPath id="frame"><rect width="24" height="24" rx="4"/></clipPath></defs>
-<g clip-path="url(#frame)">
-<path fill="#9582c8" d="M0 0h24v24H0z"/>
-<path fill="#f69789" d="M0 5h9V4h7v1h8v13H0z"/>
-<path fill="#ffbf74" d="M0 9h15V7h9v10H0z"/>
-<path fill="#fff3b1" d="M13 5h5v5h-5z"/>
-<path fill="#6167aa" d="M0 8h5V6h3v2h2v2h2v2h7v-2h3V8h2v13H0z"/>
-<path fill="#ebbbce" d="M4 8h1V6h3v2h2v2H8V9H6v1H4z"/>
-<path fill="#334a78" d="M0 11h6v1h3v2h9v-2h6v10H0z"/>
-<path fill="#5a99b6" d="M5 15h15v9H5z"/>
-<path fill="#ffca84" d="M11 15h5v1h-5zm-1 2h4v1h-4zm3 2h4v1h-4z"/>
-<path fill="#143857" d="M0 15h8v1h2v1H7v2h4v1h3v4H0zm24-1h-5v2h-3v1h4v2h-2v2h-2v3h8z"/>
-<path fill="#172845" d="M2 7h1v2h1v2h1v2H4v1h2v2H4v2H2v-2H0V9h2zm18-1h1v2h1v2h1v2h-1v1h2v3h-5v-2h-2v-1h2v-1h-1v-2h1V8h1z"/>
+// Original 12-pixel tiles, projected onto the three faces of a grass block.
+pub(super) const GRASS: &str = r##"
+<path fill="#775035" d="M12 0 24 6v12l-12 6-12-6V6Z"/>
+<g transform="matrix(1 .5 0 1 0 6)">
+<path fill="#a5704a" d="M0 0h12v12H0Z"/>
+<path fill="#805136" d="M1 4h2v2H1zm6 0h2v1H7zM5 7h3v2H5zM0 9h2v1H0zm9 1h2v2H9z"/>
+<path fill="#c79060" d="M4 4h2v2H4zM2 7h2v1H2zm7-1h2v2H9zM3 10h3v1H3z"/>
+<path fill="#977c68" d="M7 10h1v1H7zM1 6h1v1H1z"/>
+<path fill="#568b2e" d="M0 0h12v3h-1v2H9V3H6V2H4v2H2V3H0Z"/>
+<path fill="#77b63b" d="M0 0h12v2h-2v1H8V2H5V1H3v2H1V2H0Z"/>
+</g>
+<g transform="matrix(1 -.5 0 1 12 12)">
+<path fill="#775036" d="M0 0h12v12H0Z"/>
+<path fill="#563722" d="M0 6h2v2H0zm4-2h1v2H4zm2 3h2v2H6zM3 10h2v2H3zm6-6h2v2H9zm1 6h2v1h-2z"/>
+<path fill="#966744" d="M1 4h2v1H1zM4 7h1v2H4zM1 9h1v2H1zm6-5h1v2H7zm1 6h1v2H8zm1-3h2v2H9z"/>
+<path fill="#3c682a" d="M0 0h12v2h-2v2H8V3H6v2H4V3H1v1H0Z"/>
+<path fill="#548f32" d="M0 0h12v1H9v2H8V2H6v1H4V2H2V1H1v2H0Z"/>
+</g>
+<g transform="matrix(1 .5 -1 .5 12 0)">
+<path fill="#89c94c" d="M0 0h12v12H0Z"/>
+<path fill="#70ae3a" d="M0 2h3v2H0zM5 0h2v2H5zM9 2h2v1H9zM4 5h2v2H4zM0 7h2v1H0zm6 2h3v1H6zm4-4h2v2h-2zm0 5h2v2h-2z"/>
+<path fill="#a9dc60" d="M2 0h2v2H2zM6 3h2v1H6zM2 5h1v2H2zM7 6h2v2H7zM3 9h2v2H3zM0 11h2v1H0zm10-3h2v1h-2Z"/>
 </g>"##;
+
+// Neutral face while the active skin is loading or unavailable.
+pub(super) const AVATAR: &str = r##"
+<path fill="#c9c9d2" d="M0 0h24v24H0z"/>
+<path fill="#656575" d="M0 0h24v12h-3V9h-6V6H9v3H3v3H0z"/>
+<path fill="#383842" d="M3 12h6v3H3zm12 0h6v3h-6zM9 18h6v3H9z"/>"##;
 
 pub(super) fn icon(body: &str, size: f32) -> Ui<'static> {
     stroke_icon(body, size, "#b4b4bd")
@@ -61,7 +74,7 @@ pub(super) fn accent(body: &str, size: f32) -> Ui<'static> {
 }
 
 fn stroke_icon(body: &str, size: f32, stroke: &str) -> Ui<'static> {
-    let stroke = if matches!(body, MARK | MS | PLAY | LAND) {
+    let stroke = if matches!(body, MARK | MS | PLAY | GRASS | AVATAR) {
         "none"
     } else {
         stroke

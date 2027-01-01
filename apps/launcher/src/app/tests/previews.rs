@@ -179,10 +179,18 @@ async fn render_previews() {
         .unwrap();
     let scan = app.scan_library();
     run_task(&mut app, scan).await;
+    // Optionally exercise both skin layers with an explicitly provided test PNG.
+    if let Some(path) = std::env::var_os("MINERUST_PREVIEW_SKIN") {
+        let mut account = Account::fixture();
+        let texture = "preview".to_owned();
+        account.skin = Some(texture.clone());
+        app.account = Some(Arc::new(account));
+        app.avatar = Some(avatar::Head::from_png(texture, &std::fs::read(path).unwrap()).unwrap());
+    }
     snapshot(&app, "library-demo");
     render(&app, &destination, "library-small", 840, 540);
     let _ = app.update(Message::ToggleVersions);
-    render(&app, &destination, "library-picker", 840, 540);
+    render(&app, &destination, "library-catalog", 840, 540);
     let _ = app.update(Message::DismissVersions);
     let _ = app.update(Message::Library(library::Action::AskRemove(
         "1.21.1".into(),
@@ -190,6 +198,11 @@ async fn render_previews() {
     render(&app, &destination, "library-confirm", 840, 540);
     let _ = app.update(Message::Go(Page::Home));
     render(&app, &destination, "home-installed", 840, 540);
+    snapshot(&app, "home-profile");
+    let _ = app.update(Message::ToggleVersions);
+    snapshot(&app, "home-menu");
+    render(&app, &destination, "home-menu-small", 840, 540);
+    let _ = app.update(Message::DismissVersions);
     app.journal = Journal::default();
     app.journal.enable(dir.path());
     app.journal.prepare("1.21.1", 21, 4);

@@ -32,6 +32,7 @@ const SERVICES: Endpoints<'static> = Endpoints {
 pub struct Account {
     pub name: String,
     pub uuid: String,
+    pub skin: Option<String>,
     pub xuid: String,
     pub access: String,
     expires: Instant,
@@ -51,6 +52,7 @@ impl Account {
         Self {
             name: "test-player".into(),
             uuid: "test-account-uuid".into(),
+            skin: None,
             xuid: "test-account-xuid".into(),
             access: "test-access-marker".into(),
             expires: Instant::now() + Duration::from_secs(3600),
@@ -65,6 +67,20 @@ impl fmt::Debug for Account {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Account(<redacted>)")
     }
+}
+
+// Keep only the public texture ID. A missing skin must never prevent sign-in.
+fn active_skin(profile: &Value) -> Option<String> {
+    let active = profile["skins"]
+        .as_array()?
+        .iter()
+        .find(|s| s["state"] == "ACTIVE")?;
+    let url = active["url"].as_str()?;
+    let id = url
+        .strip_prefix("https://textures.minecraft.net/texture/")
+        .or_else(|| url.strip_prefix("http://textures.minecraft.net/texture/"))?;
+    ((40..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| id.to_owned())
 }
 
 #[cfg(windows)]
@@ -575,6 +591,7 @@ async fn minecraft(
         .unwrap_or_default();
     Ok(Account {
         name: field(&profile, "/name")?.into(),
+        skin: active_skin(&profile),
         uuid,
         xuid: xuid.into(),
         access: access.into(),

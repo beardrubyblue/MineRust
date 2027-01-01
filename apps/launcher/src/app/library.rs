@@ -11,6 +11,7 @@ use std::collections::HashMap;
 pub(super) enum Action {
     Refresh,
     Scanned(u64, Response<Vec<Entry>>),
+    Choose(String),
     Check(String),
     Open(String),
     AskRemove(String),
@@ -148,6 +149,14 @@ impl App {
                 let entry = self.library.find(&id).context("Обновите список версий")?;
                 let folder = installations::open_folder(&self.root, &entry.id)?;
                 open::that_detached(folder)?;
+            }
+            Action::Choose(id) => {
+                if self.picker.is_none()
+                    && self.library.find(&id).is_some()
+                    && (!self.loading || self.releases.iter().any(|r| r.id == id))
+                {
+                    return self.select_version(id);
+                }
             }
             Action::Check(id) => {
                 ensure!(self.library.find(&id).is_some(), "Обновите список версий");

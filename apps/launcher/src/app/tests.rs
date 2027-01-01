@@ -266,14 +266,49 @@ fn keyboard_version_search_respects_exact_matches_and_empty_results() {
 }
 
 #[test]
+fn profile_head_opens_the_account_without_a_header_name_or_stale_skin() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = App::new(dir.path().into(), download::client().unwrap());
+    let mut account = Account::fixture();
+    account.skin = Some("current".to_owned());
+    app.account = Some(Arc::new(account));
+    let size = Size::new(840., 540.);
+    let head = |texture: &str| {
+        Message::Avatar(Some(avatar::Head {
+            texture: texture.to_owned(),
+            image: iced::widget::image::Handle::from_rgba(8, 8, vec![255; 256]),
+        }))
+    };
+    let _ = app.update(head("previous"));
+    assert!(app.avatar.is_none());
+    let _ = app.update(head("current"));
+    let _ = app.update(Message::Avatar(None));
+    assert_eq!(app.avatar.as_ref().unwrap().texture, "current");
+    let mut renderer = iced::Renderer::new(view::FONT, iced::Pixels(16.));
+    let (_, labels) = layout(&app, size, &mut renderer);
+    assert!(!labels.text.iter().any(|(s, _)| s == "test-player"));
+    let [open] = click_label(&app, size, "profile-head").try_into().unwrap();
+    let _ = app.update(open);
+    assert_eq!(app.page, Page::Account);
+    let (_, labels) = layout(&app, size, &mut renderer);
+    labels.bounds("test-player");
+}
+
+#[test]
 fn picker_captures_outside_clicks_and_selects_only_list_entries() {
     let size = Size::new(840., 540.);
     let dir = tempfile::tempdir().unwrap();
     let mut app = App::new(dir.path().into(), download::client().unwrap());
     app.releases = example_releases();
+    let mut renderer = iced::Renderer::new(view::FONT, iced::Pixels(16.));
+    let (_, before) = layout(&app, size, &mut renderer);
     let [open] = click_label(&app, size, "Версия игры").try_into().unwrap();
     let _ = app.update(open);
     assert!(app.picker.is_some());
+    let (_, after) = layout(&app, size, &mut renderer);
+    for label in ["Minecraft", "Java Edition", "Версия 1.21.1"] {
+        assert_eq!(before.bounds(label), after.bounds(label));
+    }
     let [dismiss] = click_label(&app, size, "Играть").try_into().unwrap();
     assert!(matches!(dismiss, Message::DismissVersions));
     let _ = app.update(dismiss);
@@ -336,7 +371,7 @@ async fn check_files_from_library_without_an_account() {
     let root = dir.path().join("Тест лаунчера");
     let mut app = App::new(root.clone(), download::client().unwrap());
     app.prefs.client_id.clear();
-    let label = "Проверить файлы";
+    let label = "check-selected";
     let small = Size::new(840., 540.);
     let scan = app.update(Message::Go(Page::Library));
     run_task(&mut app, scan).await;

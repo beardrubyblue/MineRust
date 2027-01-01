@@ -3,19 +3,17 @@ use crate::app::library::Action;
 use crate::installations::{Entry, State};
 use iced::widget::column;
 
-fn check_files(message: Option<Message>, height: f32) -> Ui<'static> {
-    let label = row![
-        icon(SHIELD, 17.),
-        text("Проверить файлы").size(14).font(MED)
-    ]
-    .align_y(Center)
-    .spacing(7);
-    button(container(label).center_y(Fill))
-        .height(height)
-        .padding([0, 14])
-        .style(control)
-        .on_press_maybe(message)
-        .into()
+fn check_files(id: String, message: Option<Message>) -> Ui<'static> {
+    hint(
+        container(
+            button(icon(SHIELD, 19.))
+                .padding(10)
+                .style(ghost)
+                .on_press_maybe(message),
+        )
+        .id(id),
+        "Проверить файлы",
+    )
 }
 
 impl App {
@@ -115,16 +113,20 @@ impl App {
             .into()
         };
         let mut body = row![
-            self.version_button(),
-            space().width(25),
+            self.version_summary(),
+            space().width(32),
+            divider(32.),
+            space().width(24),
             info,
             space::horizontal()
         ]
         .align_y(Center);
-        // Installed releases already have a check button in their own row.
+        // Installed releases already have a check icon in their own row.
         if local.is_none() {
             let inspect = (enabled && self.plan.is_some()).then_some(Message::Inspect);
-            body = body.push(check_files(inspect, 44.)).push(space().width(10));
+            body = body
+                .push(check_files("check-selected".into(), inspect))
+                .push(space().width(10));
         }
         let body = body.push(action);
         column![
@@ -163,29 +165,38 @@ impl App {
             text(size).size(13).color(MUTED)
         ]
         .spacing(4);
-        let choose: Ui = if here {
-            container(
+        let mut content = row![icon(GRASS, 36.), details, space::horizontal()]
+            .align_y(Center)
+            .spacing(14);
+        if here {
+            content = content.push(
                 row![
                     accent(TICK, 16.),
                     text("Выбрана").size(14).font(MED).color(FG)
                 ]
                 .align_y(Center)
                 .spacing(7),
-            )
-            .center_x(105)
-            .into()
-        } else {
-            button(text("Выбрать").size(14).center().width(Fill).font(MED))
-                .width(105)
-                .padding([8, 14])
-                .style(control)
-                .on_press_maybe(release.filter(|_| idle).cloned().map(Message::Select))
-                .into()
-        };
+            );
+        }
+        let choose = button(content)
+            .width(Fill)
+            .padding([12, 14])
+            .style(move |theme, status| {
+                let mut style = ghost(theme, status);
+                style.text_color = FG;
+                if here {
+                    style.background = Some(SUBTLE.into());
+                }
+                style
+            })
+            .on_press_maybe(
+                (idle && !here && (!self.loading || release.is_some()))
+                    .then(|| Message::Library(Action::Choose(entry.id.clone()))),
+            );
         let check = check_files(
+            format!("check-{}", entry.id),
             (idle && release.is_some_and(|r| r.supported()))
                 .then(|| Message::Library(Action::Check(entry.id.clone()))),
-            34.,
         );
         let tool = |symbol: &str, caption: &'static str, action: Action| {
             hint(
@@ -198,20 +209,9 @@ impl App {
         };
         container(
             row![
-                container(icon(CUBE, 19.))
-                    .center(36)
-                    .style(|_| container::Style {
-                        border: border(LINE, 7.),
-                        background: Some(SUBTLE.into()),
-                        ..Default::default()
-                    }),
-                space().width(14),
-                details,
-                space::horizontal(),
                 choose,
-                space().width(10),
+                space().width(8),
                 check,
-                space().width(12),
                 tool(
                     FOLDER,
                     "Открыть папку версии",
@@ -219,9 +219,10 @@ impl App {
                 ),
                 tool(TRASH, "Удалить клиент", Action::AskRemove(entry.id.clone()))
             ]
+            .spacing(2)
             .align_y(Center),
         )
-        .padding([14, 16])
+        .padding([5, 8])
         .width(Fill)
         .into()
     }
@@ -276,6 +277,26 @@ impl App {
         if let Some(entry) = &self.library.confirm {
             return self.confirm_remove(entry);
         }
+        if let Some(picker) = &self.picker {
+            let catalog = column![
+                row![
+                    text("Каталог версий").size(23).font(BOLD),
+                    space::horizontal(),
+                    action("К моим версиям", Message::DismissVersions, false),
+                ]
+                .align_y(Center),
+                container(self.versions(picker))
+                    .padding(14)
+                    .style(panel)
+                    .height(Fill),
+            ]
+            .spacing(15);
+            return container(catalog)
+                .padding(padding::horizontal(EDGE).vertical(20))
+                .height(Fill)
+                .into();
+        }
+        let idle = self.job.is_none() && !self.library.scanning;
         let refresh = button(
             row![
                 icon(RELOAD, 17.),
@@ -286,14 +307,20 @@ impl App {
         )
         .style(ghost)
         .padding([9, 10])
-        .on_press_maybe(
-            (self.job.is_none() && !self.library.scanning)
-                .then_some(Message::Library(Action::Refresh)),
-        );
+        .on_press_maybe(idle.then_some(Message::Library(Action::Refresh)));
+        let add = button(
+            row![icon(PLUS, 17.), text("Добавить версию").font(MED).size(14)]
+                .spacing(8)
+                .align_y(Center),
+        )
+        .padding([9, 12])
+        .style(control)
+        .on_press_maybe((idle && !self.releases.is_empty()).then_some(Message::ToggleVersions));
         let title = row![
             text("Мои версии").size(23).font(BOLD),
             space::horizontal(),
-            refresh
+            refresh,
+            add
         ]
         .align_y(Center)
         .spacing(12);
@@ -310,7 +337,7 @@ impl App {
             } else {
                 (
                     "Нет установленных версий",
-                    "Выберите выпуск выше и нажмите «Установить». Для установки нужен аккаунт Microsoft с доступом к игре.",
+                    "Нажмите «Добавить версию», выберите выпуск и нажмите «Установить». Для установки нужен аккаунт Microsoft с доступом к игре.",
                 )
             };
             container(
@@ -341,10 +368,10 @@ impl App {
         };
         let body = column![
             self.install_strip(),
-            container(title).padding(padding::left(EDGE).right(EDGE - 10.).top(21).bottom(14)),
+            container(title).padding(padding::horizontal(EDGE).top(18).bottom(14)),
             list
         ]
         .height(Fill);
-        self.with_picker(body.into())
+        body.into()
     }
 }

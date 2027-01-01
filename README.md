@@ -39,7 +39,9 @@ On Windows x64, MineRust checks [GitHub Releases](https://github.com/beardrubybl
 
 [Preview the update prompt](docs/update.png) with a simulated release. On v0.1.0, complete the setup wizard once after restarting. From v0.1.1 onward, the [updater](apps/launcher/src/updates.rs) verifies the package, silently extracts and verifies the new launcher, then replaces it in place. The previous executable stays in `.minerust-rollback` beside the launcher. The [release guide](docs/updates.md) covers publishing, checks and recovery.
 
-On the **Игра** (Play) or **Версии** (Versions) tab, open **Версия игры** (Game version) and type a release number. The current release appears first until you start typing. Use the arrow keys to navigate, Enter to select, or Esc to close the list. The launcher remembers your selection. In v0.1.2, click the refresh icon next to the search field in the [version picker](docs/version-picker.png) to fetch the latest list from Mojang.
+On the **Игра** (Play) tab, open **Версия игры** (Game version) and type a release number. The current release appears first until you start typing. Use the arrow keys to navigate, Enter to select, or Esc to close the list. The launcher remembers your selection. Click the refresh icon next to the search field in the [version picker](docs/version-picker.png) to fetch the latest list from Mojang.
+
+Starting with v0.1.6, click any installed release under **Версии → Мои версии** (Versions → My versions) to select it. **Добавить версию** (Add version) opens the searchable catalog. Select a release and click **Установить** (Install) to download it. After sign-in, click your skin's head in the upper right to open your profile.
 
 ### Launcher settings
 
@@ -61,7 +63,7 @@ Expand **Java от Mojang** to install or repair Java 17, Java 21 or the runtime
 
 ### Check game files
 
-Open **Версии** (Versions), select the desired release and click **Проверить файлы** (Check files). The list stays open and the status bar shows the result. In v0.1.3, the same check also records Java, memory, catalog connectivity and sign-in issues in **Журнал событий** (Event log). It reads Java metadata without executing the program.
+Open **Версии** (Versions) and click the **Проверить файлы** (Check files) shield beside a release. The check leaves the current selection unchanged and shows the result in the status bar. It also records Java, memory, catalog connectivity and sign-in issues in **Журнал событий** (Event log). It reads Java metadata without executing the program.
 
 To check files and disk requirements from the repository root, run this command.
 

@@ -168,6 +168,32 @@ fn mock_client() -> Client {
     Client::builder().no_proxy().build().unwrap()
 }
 
+#[test]
+fn only_the_active_official_skin_supplies_a_texture_id() {
+    let id = "a".repeat(64);
+    let skin = |url: String| {
+        json!({"skins":[
+            {"state":"INACTIVE","url":format!("https://textures.minecraft.net/texture/{}", "b".repeat(64))},
+            {"state":"ACTIVE","url":url}
+        ]})
+    };
+    let url = format!("https://textures.minecraft.net/texture/{id}");
+    assert_eq!(active_skin(&skin(url.clone())), Some(id.clone()));
+    assert_eq!(
+        active_skin(&skin(url.replace("https:", "http:"))),
+        Some(id.clone())
+    );
+    for bad in [
+        format!("{url}?query"),
+        format!("{url}/.."),
+        format!("https://example.org/texture/{id}"),
+    ] {
+        assert!(active_skin(&skin(bad)).is_none());
+    }
+    assert!(active_skin(&json!({"skins":[]})).is_none());
+    assert!(active_skin(&json!({})).is_none());
+}
+
 fn successful_replies() -> Vec<Reply> {
     vec![
         ("POST /xbox", 200, json!({"Token":"xbox-ticket"})),
@@ -220,6 +246,11 @@ async fn mock_minecraft(http: &Client, url: &str, token: &str) -> Result<Account
 #[tokio::test]
 async fn code_exchange_profile_and_refresh_use_separate_credentials() {
     let mut replies = successful_replies();
+    let texture = "e".repeat(64);
+    replies.last_mut().unwrap().2["skins"] = json!([{
+        "state": "ACTIVE",
+        "url": format!("https://textures.minecraft.net/texture/{texture}")
+    }]);
     replies.insert(
         0,
         (
@@ -248,6 +279,7 @@ async fn code_exchange_profile_and_refresh_use_separate_credentials() {
     .unwrap();
     let user = mock_minecraft(&http, &url, &ms.access_token).await.unwrap();
     assert_eq!(user.name, "Player");
+    assert_eq!(user.skin.as_ref(), Some(&texture));
     assert_eq!(user.xuid, "42");
     assert_eq!(user.access, "mc-ticket");
     assert!(!user.needs_refresh());
