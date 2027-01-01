@@ -2,26 +2,42 @@ name: Rust
 on:
   push:
     branches: [main]
+    paths: &server_paths
+      - apps/server/**
+      - crates/protocol/**
+      - Cargo.toml
+      - Cargo.lock
+      - .cargo/**
+      - .github/actions/rust-deps/**
+      - .github/workflows/ci.yml
   pull_request:
+    paths: *server_paths
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
   check:
+    name: Server (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    # Leave room for the first native OpenSSL build on Windows.
+    # The first Windows build compiles vendored OpenSSL.
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
-      - run: cargo +stable fmt --all -- --check
-      - run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
-      - run: cargo +stable test --locked --workspace
-      - run: cargo +stable build --locked --workspace
+      - uses: ./.github/actions/rust-deps
+        with:
+          scope: server
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --locked -p minerust-server -p minerust-protocol --all-targets -- -D warnings
+      - run: cargo test --locked -p minerust-server -p minerust-protocol
+      - run: cargo build --locked -p minerust-server -p minerust-protocol
+      - name: Keep only dependencies in the cache
+        if: github.ref == 'refs/heads/main'
+        run: cargo clean --profile dev -p minerust-server -p minerust-protocol
