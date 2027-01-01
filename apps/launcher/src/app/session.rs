@@ -51,6 +51,25 @@ fn save(root: &Path, state: Session) -> Result<()> {
     storage::replace(root, FILE, &serde_json::to_vec(&state)?)
 }
 
+#[cfg(windows)]
+pub(super) fn identity(root: &Path, expected: &str) -> Result<(u32, u64)> {
+    let Some(Session::Playing {
+        version,
+        pid,
+        created,
+    }) = read(root)?
+    else {
+        anyhow::bail!("missing game checkpoint");
+    };
+    anyhow::ensure!(version == expected);
+    Ok((pid, created))
+}
+
+#[cfg(windows)]
+pub(crate) fn matches_game(root: &Path, expected: (u32, u64)) -> bool {
+    matches!(read(root), Ok(Some(Session::Playing { pid, created, .. })) if (pid, created) == expected)
+}
+
 pub(super) fn clear(root: &Path) -> Result<()> {
     // A surviving game still needs its checkpoint if the GUI exits early.
     if matches!(read(root)?, Some(Session::Open)) {
@@ -109,29 +128,43 @@ impl App {
                 pid,
                 created,
             })) => {
-                if let Some(handle) = process::find(pid, created) {
+                let handle = process::find(pid, created);
+                let watching = super::watch::active(&self.root, &version);
+                if handle.is_some() || watching {
                     // Do not change settings or launch a second copy, even when the version lock is busy.
-                    let lease = super::Lease::existing(&self.root, &version).ok();
-                    if lease.is_none() {
+                    let lease = (!watching)
+                        .then(|| super::Lease::existing(&self.root, &version).ok())
+                        .flatten();
+                    if lease.is_none() && !watching {
                         self.journal
                             .error("Не удалось заблокировать папку открытой игры");
                     }
                     self.job = Some(Job::Game);
                     self.job_id += 1;
                     self.loading = false;
-                    self.recovered_version = Some(version);
+                    self.recovered_version = Some(version.clone());
+                    let root = self.root.clone();
                     crate::desktop::playing(true);
                     self.journal
                         .info("Восстановлено наблюдение за игрой из прошлого сеанса");
                     let id = self.job_id;
                     return Task::perform(
                         async move {
-                            let outcome = process::wait(handle).await;
+                            let outcome = match handle {
+                                Some(handle) => process::wait(handle).await,
+                                None => Err(game::Failure::Wait),
+                            };
                             drop(lease);
-                            outcome
+                            super::watch::completed(&root, &version, pid, created)
+                                .await
+                                .unwrap_or(outcome)
                         },
                         move |outcome| Message::Exited(id, outcome),
                     );
+                }
+                if let Some(outcome) = super::watch::outcome(&self.root, &version, pid, created) {
+                    self.recovered_version = Some(version);
+                    return self.game_exited(outcome);
                 }
                 Some("Сеанс прервался. Процесс игры не найден. Проверьте, закрыта ли игра")
             }
@@ -150,10 +183,7 @@ impl App {
 #[cfg(windows)]
 mod process {
     use super::*;
-    use std::{
-        os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle},
-        time::Duration,
-    };
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
     use windows_sys::Win32::{
         Foundation::{FILETIME, WAIT_OBJECT_0, WAIT_TIMEOUT},
         System::Threading::{
@@ -196,27 +226,27 @@ mod process {
     }
 
     pub(super) async fn wait(handle: OwnedHandle) -> Result<(), game::Failure> {
-        loop {
-            // A stable kernel handle survives PID reuse. Never poll by PID.
-            match unsafe { WaitForSingleObject(handle.as_raw_handle(), 0) } {
-                WAIT_OBJECT_0 => {
-                    let mut code = 0;
-                    // The handle has signalled. The exit code is final and the original pipes are gone.
-                    if unsafe { GetExitCodeProcess(handle.as_raw_handle(), &mut code) } == 0 {
-                        return Err(game::Failure::Wait);
-                    }
-                    return if code == 0 {
-                        Ok(())
-                    } else {
-                        Err(game::Failure::Exit {
-                            code: Some(code as i32),
-                            cause: Default::default(),
-                        })
-                    };
+        // A manually reopened window can close again before Java exits.
+        // Don't pin the async runtime in a blocking task on shutdown.
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        std::thread::Builder::new()
+            .name("game-exit".into())
+            .spawn(move || {
+                let mut code = 0;
+                // SAFETY: this thread owns the same process handle for both calls.
+                if unsafe { WaitForSingleObject(handle.as_raw_handle(), u32::MAX) } == WAIT_OBJECT_0
+                    && unsafe { GetExitCodeProcess(handle.as_raw_handle(), &mut code) } != 0
+                {
+                    let _ = tx.send(code);
                 }
-                WAIT_TIMEOUT => tokio::time::sleep(Duration::from_secs(1)).await,
-                _ => return Err(game::Failure::Wait),
-            }
+            })
+            .map_err(|_| game::Failure::Wait)?;
+        match rx.await.map_err(|_| game::Failure::Wait)? {
+            0 => Ok(()),
+            code => Err(game::Failure::Exit {
+                code: Some(code as i32),
+                cause: Default::default(),
+            }),
         }
     }
 }

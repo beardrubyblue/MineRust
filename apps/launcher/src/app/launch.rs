@@ -297,18 +297,17 @@ impl App {
                 prefs.memory_gb,
             );
         }
-        Ok(self.start(
-            lease,
-            async move { game::start(&plan, &prefs, &account).await },
-        ))
+        Ok(self.start(lease, move |output| async move {
+            game::start(&plan, &prefs, &account, output).await
+        }))
     }
 
     // One non-cancellable task owns both the child and the lease. Never pass a
     // Command, an account, console bytes or the process handle through iced.
-    pub(super) fn start(
+    pub(super) fn start<F: Future<Output = Result<Child, game::Failure>> + Send + 'static>(
         &mut self,
         lease: Arc<Lease>,
-        spawn: impl Future<Output = Result<Child, game::Failure>> + Send + 'static,
+        spawn: impl FnOnce(Option<game::Output>) -> F + Send + 'static,
     ) -> Task<Message> {
         self.job_id += 1;
         let id = self.job_id;
@@ -322,23 +321,75 @@ impl App {
             .track_session
             .then(|| (self.root.clone(), self.prefs.version.clone()));
         #[cfg(windows)]
+        let low_memory = session.is_some()
+            && self.prefs.minimize_on_launch
+            && self.prefs.release_memory
+            && !self.updater.downloading();
+        #[cfg(windows)]
+        let restore = self.prefs.restore_on_exit;
+        #[cfg(windows)]
         crate::desktop::playing(true);
         self.journal.success("Java и файлы игры проверены");
         self.journal.info("Запуск процесса игры");
         Task::stream(iced::stream::channel(6, async move |mut sender| {
-            let result = match spawn.await {
+            #[cfg(windows)]
+            let (reader, writer) = if low_memory {
+                std::io::pipe()
+                    .and_then(|(reader, writer)| Ok((reader, (writer.try_clone()?, writer))))
+                    .ok()
+                    .unzip()
+            } else {
+                (None, None)
+            };
+            #[cfg(not(windows))]
+            let writer = None;
+            let result = match spawn(writer).await {
                 Err(failure) => Err(failure),
                 Ok(child) => {
-                    if let Some((root, version)) = session
-                        && super::session::record_game(&root, version, &child).is_err()
+                    let tracked = if let Some((root, version)) = &session
+                        && super::session::record_game(root, version.clone(), &child).is_err()
                     {
                         let _ = sender.send(Message::TrackingFailed(id)).await;
-                    }
+                        None
+                    } else {
+                        session
+                    };
+                    #[cfg(not(windows))]
+                    drop(tracked);
                     let _ = sender.send(Message::Spawned(id)).await;
-                    game::monitor(child, decisions, |event| {
+                    #[cfg(windows)]
+                    let mut watch = super::watch::Monitor::default();
+                    #[cfg(windows)]
+                    let available = match reader {
+                        Some(reader) => watch.prepare(tracked.as_ref(), &lease, reader).await,
+                        None => false,
+                    };
+                    #[cfg(windows)]
+                    let mut handed_off = false;
+                    let monitor = game::monitor(child, decisions, |event| {
+                        #[cfg(windows)]
+                        if event == game::Event::Ready && low_memory {
+                            if available && watch.handoff(restore) {
+                                handed_off = true;
+                                let _ = sender.try_send(Message::HandedOff(id));
+                                return;
+                            }
+                            let _ = sender.try_send(Message::WatchUnavailable(id));
+                        }
                         let _ = sender.try_send(Message::LaunchProgress(id, event));
-                    })
-                    .await
+                    });
+                    #[cfg(windows)]
+                    {
+                        let result = monitor.await;
+                        if handed_off {
+                            return;
+                        }
+                        watch.finish(result).await
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        monitor.await
+                    }
                 }
             };
             drop(lease);

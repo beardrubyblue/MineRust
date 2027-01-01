@@ -64,6 +64,9 @@ Write-Output 'Upgrade and same-version repair passed'
 $owner = [Threading.Mutex]::new($true,'Local\MineRust.Launcher.1')
 try { Invoke-MineRustSetup 3 } finally { $owner.ReleaseMutex(); $owner.Dispose() }
 Assert-MineRustInstallation
+$watcher = [Threading.Mutex]::new($false,'Local\MineRust.Playing.1')
+try { Invoke-MineRustSetup 3 } finally { $watcher.Dispose() }
+Assert-MineRustInstallation
 Set-ItemProperty -LiteralPath $registration -Name DisplayVersion -Value '9999.0.0'
 Invoke-MineRustSetup 5
 if ((Get-ItemProperty -LiteralPath $registration).DisplayVersion -ne '9999.0.0') { throw 'Downgrade was allowed' }

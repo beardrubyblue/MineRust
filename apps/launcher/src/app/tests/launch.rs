@@ -666,7 +666,7 @@ async fn spawn_failure_is_never_presented_as_running() {
     let temp = tempfile::tempdir().unwrap();
     let mut app = sample(temp.path());
     let lease = Arc::new(Lease::install(temp.path(), ID).unwrap());
-    let job = app.start(lease, async { Err(Failure::Spawn) });
+    let job = app.start(lease, |_| async { Err(Failure::Spawn) });
     assert_eq!(app.job, Some(Job::Starting));
     assert_eq!(app.update(Message::Play).units(), 0);
     assert!(Lease::install(temp.path(), ID).is_err());
@@ -687,7 +687,7 @@ async fn running_child_blocks_duplicate_play_and_removal_and_window_close_minimi
     installations::tests::fixture(temp.path(), ID, 3);
     let entry = installations::scan(temp.path()).unwrap().remove(0);
     let lease = Arc::new(Lease::install(temp.path(), ID).unwrap());
-    let job = app.start(lease, async {
+    let job = app.start(lease, |_| async {
         let mut cmd = tokio::process::Command::new(std::env::current_exe().unwrap());
         #[cfg(windows)]
         cmd.creation_flags(0x0800_0000);
@@ -878,7 +878,7 @@ fn slow_start_reveals_controls_and_late_clicks_cannot_stop_a_running_game() {
     let temp = tempfile::tempdir().unwrap();
     let mut app = sample(temp.path());
     let lease = Arc::new(Lease::install(temp.path(), ID).unwrap());
-    let _task = app.start(lease, async { Err(Failure::Spawn) });
+    let _task = app.start(lease, |_| async { Err(Failure::Spawn) });
     let id = app.job_id;
     app.minimized = Some(window::Id::unique());
     assert!(
@@ -916,7 +916,7 @@ fn confirmed_stop_keeps_the_launcher_busy_until_observed_exit() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = sample(dir.path());
     let lease = Arc::new(Lease::install(dir.path(), ID).unwrap());
-    let _task = app.start(lease, async { Err(Failure::Spawn) });
+    let _task = app.start(lease, |_| async { Err(Failure::Spawn) });
     let id = app.job_id;
     let _ = app.update(Message::LaunchProgress(id, game::Event::Slow));
     let _ = app.update(Message::StartupChoice(id, Choice::Ask));

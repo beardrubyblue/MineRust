@@ -48,7 +48,12 @@ impl App {
             State::Available(update) => row
                 .push(accent(RELOAD, 18.))
                 .push(version(update.version.to_string()))
-                .push(control_button("Обновить", Action::Download, true, true))
+                .push(control_button(
+                    "Обновить",
+                    Action::Download,
+                    true,
+                    self.can_download_update(),
+                ))
                 .into(),
             State::Downloading(update, monitor) => {
                 let Some(info) = monitor.transfer() else {
@@ -116,7 +121,7 @@ impl App {
                     "Повторить загрузку",
                     Action::Download,
                     false,
-                    true,
+                    self.can_download_update(),
                 ))
                 .into(),
             State::RestartFailed => row

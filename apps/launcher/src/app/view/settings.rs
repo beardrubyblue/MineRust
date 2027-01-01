@@ -65,7 +65,15 @@ impl App {
                 prefs.minimize_on_launch,
                 true,
                 "Сворачивать при запуске игры",
-                "MineRust останется на панели задач."
+                "Скрывать окно, когда Minecraft начнёт отвечать."
+            ),
+            separator(),
+            option(
+                OptionKey::ReleaseMemory,
+                prefs.minimize_on_launch && prefs.release_memory,
+                prefs.minimize_on_launch && cfg!(windows),
+                "Экономить память во время игры",
+                "Окно выгружается. Открыть его снова можно ярлыком MineRust."
             ),
             separator(),
             option(

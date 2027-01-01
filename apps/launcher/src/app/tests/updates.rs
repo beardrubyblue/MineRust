@@ -36,6 +36,12 @@ fn two_click_update_cancels_independently_and_rejects_stale_completions() {
     let _check = app.update_launcher(UpdateAction::Check);
     let release = update(b"abc");
     let _ = app.update_launcher(UpdateAction::Checked(1, Some(Check::Available(release))));
+    app.job = Some(Job::Starting);
+    app.prefs.minimize_on_launch = true;
+    app.prefs.release_memory = true;
+    assert_eq!(app.update_launcher(UpdateAction::Download).units(), 0);
+    assert!(!app.updater.downloading());
+    app.job = None;
     let first = click(&mut app, "Обновить");
     assert!(app.job.is_none() && app.updater.downloading());
     assert_eq!(app.update_launcher(UpdateAction::Download).units(), 0);

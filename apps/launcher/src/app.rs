@@ -1,15 +1,18 @@
 mod diagnostics;
+mod executor;
 mod launch;
 mod library;
 mod login;
 mod readiness;
 mod runtimes;
-mod session;
+pub(crate) mod session;
 #[cfg(test)]
 mod tests;
 mod updater;
 mod versions;
 mod view;
+#[cfg(windows)]
+mod watch;
 use crate::{
     auth::{self, Account},
     catalog::{self, Plan, Release},
@@ -48,6 +51,7 @@ enum Section {
 enum OptionKey {
     AutoMemory,
     Minimize,
+    ReleaseMemory,
     Restore,
     Tray,
     Remember,
@@ -138,6 +142,10 @@ enum Message {
     Installed(u64, Result<Option<Arc<Lease>>, Arc<anyhow::Error>>),
     Spawned(u64),
     TrackingFailed(u64),
+    #[cfg(windows)]
+    WatchUnavailable(u64),
+    #[cfg(windows)]
+    HandedOff(u64),
     LaunchProgress(u64, game::Event),
     StartupChoice(u64, launch::Choice),
     Exited(u64, Result<(), game::Failure>),
@@ -212,6 +220,7 @@ pub fn run() -> Result<()> {
         (app, Task::batch(tasks))
     };
     iced::application(new, App::update, App::view)
+        .executor::<executor::Executor>()
         .title("MineRust")
         .window(window::Settings {
             size: Size::new(1040., 654.),
@@ -283,7 +292,7 @@ impl App {
             settings_warning,
             launch_error: None,
             landscape: iced::widget::image::Handle::from_bytes(
-                include_bytes!("../assets/valley.png").as_slice(),
+                include_bytes!(concat!(env!("OUT_DIR"), "/background.png")).as_slice(),
             ),
         }
     }
@@ -480,6 +489,20 @@ impl App {
                 .error("Значок в трее недоступен. Окно свёрнуто на панель задач.");
             return Ok(window::minimize(id, true));
         }
+        #[cfg(windows)]
+        match message {
+            Message::WatchUnavailable(id) if id == self.job_id => {
+                self.journal
+                    .info("Режим экономии памяти недоступен. Окно останется свёрнутым");
+                return Ok(Task::none());
+            }
+            Message::HandedOff(id) if id == self.job_id && self.job == Some(Job::Starting) => {
+                self.journal
+                    .success("Игра отвечает. Наблюдение продолжит фоновый процесс");
+                return Ok(iced::exit());
+            }
+            _ => {}
+        }
         if self.job.is_some()
             && !(self.can_browse()
                 && matches!(
@@ -584,6 +607,16 @@ impl App {
                 #[cfg(windows)]
                 if !crate::desktop::quitting() && self.prefs.close_to_tray {
                     return Ok(self.hide_window(id, launch::Hide::Tray));
+                }
+                #[cfg(windows)]
+                if self.job == Some(Job::Game)
+                    && self
+                        .recovered_version
+                        .as_deref()
+                        .is_some_and(|version| watch::active(&self.root, version))
+                {
+                    // Closing a manually reopened window leaves the helper in charge.
+                    return Ok(iced::exit());
                 }
                 if matches!(self.job, Some(Job::Starting | Job::Game)) {
                     return Ok(self.hide_window(id, launch::Hide::Minimize));
@@ -770,6 +803,7 @@ impl App {
             Message::Toggle(key, enabled) => match key {
                 OptionKey::AutoMemory => self.draft.auto_memory = enabled,
                 OptionKey::Minimize => self.draft.minimize_on_launch = enabled,
+                OptionKey::ReleaseMemory => self.draft.release_memory = enabled,
                 OptionKey::Restore => self.draft.restore_on_exit = enabled,
                 OptionKey::Tray => self.draft.close_to_tray = enabled,
                 OptionKey::Remember => self.draft.remember_window = enabled,

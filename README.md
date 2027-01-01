@@ -4,7 +4,7 @@
 
 MineRust is a standalone Rust launcher for **vanilla Minecraft Java Edition on Windows x64**. Pick an official release, choose a memory limit, and let the launcher select the required Java runtime. Each release has its own game directory and saves. The first target is **1.21.1 with Java 21**.
 
-**Development preview.** You can browse releases, inspect download sizes, and install or verify Java today. We have submitted MineRust for [Minecraft Services API review](https://help.minecraft.net/hc/en-us/articles/16254801392141-New-Java-Edition-Game-Service-API-Review-or-Application-Process). Approval is pending. Sign-in, ownership checks, installation, and game launch are implemented, but a full launch with a real account remains unverified.
+**Development preview.** We verified Microsoft session restoration, ownership checks, a Minecraft 1.21.1 launch and a single-player world save on Windows x64 with a licensed account. Playing requires a personal Microsoft account with a Java Edition entitlement.
 
 ![MineRust on Windows with Minecraft 1.21.1 and a 4 GB memory limit](docs/launcher.png)
 
@@ -43,13 +43,13 @@ On the **Игра** (Play) or **Версии** (Versions) tab, open **Верси
 
 ### Launcher settings
 
-[MineRust v0.1.4](https://github.com/beardrubyblue/MineRust/releases/tag/v0.1.4) speeds up version switching, reduces memory use during play and helps recover from slow launches and unexpected shutdowns. See the [release notes](docs/releases/v0.1.4.md) for details.
+[MineRust v0.1.5](https://github.com/beardrubyblue/MineRust/releases/tag/v0.1.5) can unload its window while Minecraft is running and bring it back when the game exits. See the [release notes](docs/releases/v0.1.5.md) for measurements and recovery behavior.
 
 Preview [automatic memory](docs/memory.png), the [Java manager](docs/java-manager.png) and [window behavior](docs/behavior.png) with sample data.
 
 - **Память** (Memory) shows physical memory, currently available memory and the Java heap limit. New profiles use an automatic limit of 1–8 GiB. MineRust recalculates it immediately before starting the game. Existing profiles keep their previous manual limit. Turn off automatic mode to set 1–16 GiB. Windows and Java also need memory outside the heap.
 - Open **Настройки → Менеджер Java** (Settings → Java manager) to choose a runtime. Quick discovery checks Java environment variables, PATH, the JavaSoft registry, common installation folders and MineRust's own runtimes. If no compatible system Java is available, automatic mode uses the official Mojang runtime for the selected game.
-- **Поведение окна** (Window behavior) controls minimizing on game launch, restoring after exit, hiding the launcher in the Windows notification area on × and remembering the window position and size. With the tray option enabled, click its icon to reopen MineRust or right-click for **Выйти** (Quit). Quitting is disabled while the game runs.
+- **Поведение окна** (Window behavior) controls minimizing, automatic return, the notification area and window placement. With **Сворачивать при запуске игры** and **Экономить память во время игры** enabled, the launcher closes its interface when the game responds. Open the MineRust shortcut to see the running game. Turn off memory saving to keep the minimized window available on the taskbar.
 
 Select **Быстрый поиск** (Quick search) to refresh the system and MineRust locations. **Поиск на ПК** (Search this PC) checks common launcher folders first, then scans the remaining accessible local directories in parallel. You can select a result while the search is running or stop it and keep the results already found. Discovery works offline, requires no administrator privileges or background index, and never executes a candidate.
 
@@ -98,7 +98,7 @@ Transient network failures trigger automatic retries. Select **Повторит�
 
 If a complete file was left in staging, MineRust checks its size and checksum before reusing it. The download estimate accounts for that file, while the disk estimate allows space for a replacement. When an installation needs files, MineRust removes empty or expired partial downloads from its staging directory before measuring free space. Partial downloads expire after seven days. File checks leave installed game files and partial downloads untouched.
 
-In v0.1.4, **Запуск…** (Starting) changes to **Игра запущена** (Game running) when Windows detects a visible, responsive window for the Java process. Minecraft may still be loading the main menu. Closing the launcher window during startup or play keeps the game running and the release locked.
+MineRust waits for a visible, responsive Java window before handing the session to its [Windows watcher](apps/launcher/watch/main.rs). Minecraft may still be loading the main menu. The version stays locked during play. If the watcher cannot start, the GUI keeps monitoring the same game and minimizes as usual.
 
 MineRust releases the installation plan while the game runs and rebuilds it from the verified manifests after exit. For lower memory use, enable **Настройки → Поведение окна → Сворачивать при запуске игры**. This optional setting also lets MineRust discard the decoded background image before minimizing. The Java memory limit stays the same.
 
@@ -162,6 +162,8 @@ MineRust keeps its data under `%LOCALAPPDATA%\MineRust` and leaves existing laun
 | `cache\releases.json` | Last saved list of release IDs and dates |
 | `cache\manifests\<sha1>.json` | Verified game version, asset index and runtime metadata in v0.1.4 |
 | `updates\launcher-x64.pending` | Verified launcher download, checked again against GitHub metadata on the next launch |
+| `cache\MineRustWatch.exe` | Windows game watcher checked against the embedded copy before each use |
+| `versions\<id>\.minerust.watch` | Lock during play and the last process ID, creation time, exit code and diagnostic category |
 | `logs\launcher.log` | Local launcher events, with one rotated `launcher.previous.log` |
 | `versions\<id>\client.jar` | Official Java Edition client for that release |
 | `versions\<id>\.minerust-install.json` | Release ID, Java version, expected client size, and a pending flag during installation |

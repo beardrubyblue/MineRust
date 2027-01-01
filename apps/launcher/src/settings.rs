@@ -49,7 +49,9 @@ pub struct Settings {
     pub java_major: Option<u32>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub java_paths: BTreeMap<String, String>,
+    #[serde(default)]
     pub minimize_on_launch: bool,
+    pub release_memory: bool,
     pub restore_on_exit: bool,
     pub close_to_tray: bool,
     pub remember_window: bool,
@@ -66,7 +68,8 @@ impl Default for Settings {
             java_path: String::new(),
             java_major: None,
             java_paths: BTreeMap::new(),
-            minimize_on_launch: false,
+            minimize_on_launch: true,
+            release_memory: true,
             restore_on_exit: true,
             close_to_tray: false,
             remember_window: true,
@@ -317,6 +320,8 @@ mod tests {
         prefs.auto_memory = true;
         prefs.remember_window = false;
         prefs.minimize_on_launch = true;
+        assert!(prefs.release_memory);
+        prefs.release_memory = false;
         prefs.restore_on_exit = false;
         prefs.close_to_tray = true;
         prefs.save(root).unwrap();

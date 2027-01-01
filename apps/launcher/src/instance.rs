@@ -57,6 +57,13 @@ impl Drop for Instance {
     }
 }
 
+pub fn after_game() -> Result<Option<Instance>> {
+    // Allow a quick game exit to race with destruction of the original GUI.
+    // An already reopened window receives its own process exit notification.
+    let name: Vec<_> = MUTEX.encode_utf16().chain([0]).collect();
+    Instance::acquire(&name, 2_000)
+}
+
 pub fn enter(updating: bool) -> Result<Option<Instance>> {
     let name: Vec<_> = MUTEX.encode_utf16().chain([0]).collect();
     if let Some(owner) = Instance::acquire(&name, if updating { 15_000 } else { 0 })? {

@@ -1,7 +1,8 @@
+pub(crate) mod cause;
 mod diagnosis;
 mod startup;
-#[cfg(test)]
-pub(crate) use diagnosis::Cause;
+#[cfg(any(test, windows))]
+pub(crate) use cause::Cause;
 pub use diagnosis::{Failure, monitor};
 #[cfg(all(test, windows))]
 pub(crate) use startup::waiting_child;
@@ -120,7 +121,14 @@ fn arguments(input: &[Value], variables: &[(&str, &str)]) -> Result<Vec<String>>
     Ok(out)
 }
 
-pub async fn start(plan: &Plan, prefs: &Settings, account: &Account) -> Result<Child, Failure> {
+pub type Output = (std::io::PipeWriter, std::io::PipeWriter);
+
+pub async fn start(
+    plan: &Plan,
+    prefs: &Settings,
+    account: &Account,
+    output: Option<Output>,
+) -> Result<Child, Failure> {
     if !cfg!(all(target_os = "windows", target_arch = "x86_64")) {
         return Err(Failure::Spawn);
     }
@@ -138,6 +146,13 @@ pub async fn start(plan: &Plan, prefs: &Settings, account: &Account) -> Result<C
             .map_err(|_| Failure::Directory)?;
     }
     let mut command = command(plan, prefs, account, &natives).map_err(|_| Failure::Arguments)?;
+    if let Some((writer, err)) = output {
+        return command
+            .stdout(writer)
+            .stderr(err)
+            .spawn()
+            .map_err(|e| Failure::from_io(e, Failure::Spawn));
+    }
     spawn(&mut command)
 }
 

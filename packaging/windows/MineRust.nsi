@@ -57,6 +57,16 @@ Var LockHandle
     SetErrorLevel 3
     Quit
   locked:
+  ; A sleeping GUI no longer owns the launcher mutex while Java is running.
+  System::Call 'kernel32::OpenMutexW(i 0x100000, i 0, w "Local\MineRust.Playing.1") p.r0'
+  StrCmp $0 0 available
+  System::Call 'kernel32::CloseHandle(p r0)'
+  StrCpy $0 $LockHandle
+  System::Call 'kernel32::ReleaseMutex(p r0)'
+  MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Закройте Minecraft и повторите попытку." /SD IDCANCEL IDRETRY retry
+  SetErrorLevel 3
+  Quit
+  available:
 !macroend
 
 !macro Unlock

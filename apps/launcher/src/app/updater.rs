@@ -63,6 +63,14 @@ impl Updater {
 }
 
 impl App {
+    // A transfer already in progress keeps the GUI alive. Don't start a new
+    // transfer between preparing a low-memory launch and closing the window.
+    pub(super) fn can_download_update(&self) -> bool {
+        !(self.job == Some(Job::Starting)
+            && self.prefs.minimize_on_launch
+            && self.prefs.release_memory)
+    }
+
     pub(super) fn can_restart(&self) -> bool {
         self.job.is_none()
             && !self.journal_open
@@ -76,6 +84,7 @@ impl App {
             return Task::none();
         }
         let can_restart = self.can_restart();
+        let can_download = self.can_download_update();
         let updater = &mut self.updater;
         let root = self.root.clone();
         let id = updater.generation;
@@ -106,7 +115,7 @@ impl App {
                     Some(Check::Ready(release)) => State::Ready(release),
                 };
             }
-            Action::Download => {
+            Action::Download if can_download => {
                 let (State::Available(release) | State::Failed(release)) = &updater.state else {
                     return Task::none();
                 };

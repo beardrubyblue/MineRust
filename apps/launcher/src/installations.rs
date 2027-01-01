@@ -14,6 +14,8 @@ pub(crate) mod tests;
 const RECORD: &str = ".minerust-install.json";
 const CLIENT: &str = "client.jar";
 const LOCK: &str = ".minerust.lock";
+#[cfg(windows)]
+pub const WATCH: &str = ".minerust.watch";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
@@ -51,7 +53,7 @@ fn versions(root: &Path, create: bool) -> Result<Option<PathBuf>> {
     Ok((folder(root, create)? && folder(&path, create)?).then_some(path))
 }
 
-fn directory(root: &Path, id: &str, create: bool) -> Result<PathBuf> {
+pub(crate) fn directory(root: &Path, id: &str, create: bool) -> Result<PathBuf> {
     ensure!(supported_id(id), "Недопустимый номер версии");
     let dir = versions(root, create)?
         .context("Нет установленных версий")?
@@ -151,11 +153,27 @@ impl Lease {
             .open(path)?;
         lock.try_lock()
             .context("Версия занята. Закройте игру или дождитесь окончания установки")?;
+        // The companion acquires its own lock before the GUI releases this one.
+        // A leftover result after a crash is harmless once Windows frees the lock.
+        #[cfg(windows)]
+        if regular(&dir.join(WATCH))?.is_some() {
+            File::options()
+                .write(true)
+                .open(dir.join(WATCH))?
+                .try_lock()
+                .context("Версия занята открытой игрой")?;
+        }
         regular(&dir.join(CLIENT))?;
         regular(&dir.join(RECORD))?;
         folder(&dir.join("game"), false)?;
         folder(&dir.join("natives"), false)?;
         Ok(Self { _lock: lock, dir })
+    }
+
+    #[cfg(windows)]
+    pub fn prepare_watch(&self) -> Result<()> {
+        // Never truncate an existing file in place, even a hard link.
+        replace(&self.dir, WATCH, &[])
     }
 
     #[cfg(windows)]

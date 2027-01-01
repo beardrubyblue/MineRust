@@ -6,85 +6,9 @@ use tokio::{
     process::Child,
 };
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Cause {
-    #[default]
-    Unknown,
-    Libraries,
-    Version,
-    Graphics,
-    Access,
-    Locked,
-    Disk,
-    Memory,
-    Heap,
-}
+use super::cause::Cause;
 
 impl Cause {
-    fn detect(bytes: &[u8]) -> Self {
-        let s = String::from_utf8_lossy(bytes);
-        if s.contains("Java heap space") || s.contains("GC overhead limit exceeded") {
-            Self::Heap
-        } else if [
-            "Could not reserve enough space",
-            "Invalid maximum heap size",
-            "There is insufficient memory",
-            "Native memory allocation",
-            "java.lang.OutOfMemoryError",
-        ]
-        .iter()
-        .any(|needle| s.contains(needle))
-        {
-            Self::Memory
-        } else if [
-            "There is not enough space on the disk",
-            "No space left on device",
-            "Недостаточно места на диске",
-            "На диске недостаточно места",
-        ]
-        .iter()
-        .any(|needle| s.contains(needle))
-        {
-            Self::Disk
-        } else if [
-            "java.nio.channels.OverlappingFileLockException",
-            "because it is being used by another process",
-            "занят другим процессом",
-        ]
-        .iter()
-        .any(|needle| s.contains(needle))
-        {
-            Self::Locked
-        } else if s.contains("java.nio.file.AccessDeniedException") {
-            Self::Access
-        } else if [
-            "GLFW error 65542",
-            "GLFW error 65543",
-            "Pixel format not accelerated",
-            "WGL: The driver does not appear to support OpenGL",
-        ]
-        .iter()
-        .any(|needle| s.contains(needle))
-        {
-            Self::Graphics
-        } else if s.contains("UnsupportedClassVersionError") {
-            Self::Version
-        } else if [
-            "Could not find or load main class",
-            "NoClassDefFoundError",
-            "UnsatisfiedLinkError",
-            "Invalid or corrupt jarfile",
-            "ClassNotFoundException",
-        ]
-        .iter()
-        .any(|needle| s.contains(needle))
-        {
-            Self::Libraries
-        } else {
-            Self::Unknown
-        }
-    }
-
     fn hint(self) -> &'static str {
         match self {
             Self::Heap => {

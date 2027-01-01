@@ -54,13 +54,32 @@ fn main() -> ExitCode {
         };
     }
     let updating = cfg!(windows) && env::args_os().skip(1).eq(["--after-update"]);
-    if env::args_os().len() == 1 || updating {
+    let returning = cfg!(windows) && env::args_os().nth(1).is_some_and(|s| s == "--after-game");
+    if env::args_os().len() == 1 || updating || returning {
         #[cfg(windows)]
-        let _owner = match instance::enter(updating) {
+        let _owner = match if returning {
+            instance::after_game()
+        } else {
+            instance::enter(updating)
+        } {
             Ok(Some(owner)) => owner,
             Ok(None) => return ExitCode::SUCCESS,
             Err(_) => return ExitCode::FAILURE,
         };
+        #[cfg(windows)]
+        if returning {
+            let mut ids = env::args_os().skip(2);
+            let pid = ids.next().and_then(|v| v.to_str()?.parse().ok());
+            let created = ids.next().and_then(|v| v.to_str()?.parse().ok());
+            let (Some(pid), Some(created), None) = (pid, created, ids.next()) else {
+                return ExitCode::FAILURE;
+            };
+            if !settings::data_root()
+                .is_ok_and(|root| app::session::matches_game(&root, (pid, created)))
+            {
+                return ExitCode::SUCCESS;
+            }
+        }
         #[cfg(windows)]
         let _ = instance::sync_display_version();
         return match app::run() {

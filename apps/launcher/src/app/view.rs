@@ -251,7 +251,9 @@ impl App {
             (
                 row![
                     icon(MS, 17.),
-                    text(if compact {
+                    text(if self.recovered_version.is_some() {
+                        "Профиль в игре"
+                    } else if compact {
                         "Войти"
                     } else {
                         "Войти в Microsoft"
@@ -360,7 +362,7 @@ impl App {
             Some(Job::Game) if self.recovered_version.is_some() => (
                 OK,
                 format!(
-                    "Процесс Minecraft {} из прошлого сеанса ещё работает.",
+                    "Minecraft {} запущен. После выхода можно снова играть.",
                     self.recovered_version.as_deref().unwrap_or_default()
                 ),
             ),
