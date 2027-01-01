@@ -214,7 +214,7 @@ An unmodified 1.21.1 client launched through Prism on Windows x64 [entered the w
 
 ## Development checks
 
-[GitHub Actions](.github/workflows/ci.yml) runs the following checks on Windows and Ubuntu.
+GitHub Actions checks the [launcher](.github/workflows/launcher-release.yml) and [server](.github/workflows/ci.yml) separately on Windows and Ubuntu. Shared protocol changes trigger both workflows. The launcher workflow builds the Windows executable in parallel with its checks and tests the installer after both succeed. Only a matching version tag can publish an update. To check the entire workspace locally, run
 
 ```sh
 cargo fmt --all -- --check
